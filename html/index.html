@@ -17,17 +17,15 @@
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
-  <div class="app-shell">
+  <div id="app-shell" class="app-shell mobile-view-tasks">
     <header class="app-header">
       <div class="header-left">
         <button
           id="menu-toggle-btn"
-          class="icon-btn mobile-only"
+          class="text-btn mobile-only back-btn"
           type="button"
-          aria-label="グループ一覧を開く"
-          aria-controls="group-sidebar"
-          aria-expanded="false"
-        >☰</button>
+          aria-label="グループ一覧に戻る"
+        >← グループ</button>
         <h1 class="app-title">ToDo</h1>
       </div>
       <div class="header-right">
@@ -36,7 +34,7 @@
           class="status-badge status-offline"
           type="button"
           aria-live="polite"
-        >⚫ 未設定</button>
+        >⚫ オフライン</button>
         <button
           id="sync-reload-btn"
           class="icon-btn"
@@ -57,8 +55,6 @@
     <div id="alert-banner-region" class="banner-region" hidden aria-live="polite"></div>
 
     <div class="app-body">
-      <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
-
       <aside id="group-sidebar" class="sidebar" aria-label="タスクグループ">
         <div class="sidebar-header">
           <span class="sidebar-heading">グループ</span>
@@ -66,12 +62,9 @@
             id="add-group-btn"
             class="text-btn"
             type="button"
-            disabled
           >+ 追加</button>
         </div>
-        <nav id="group-list" class="group-list" aria-label="グループ一覧">
-          <p class="empty-hint">グループ機能は Phase 3 で実装されます。</p>
-        </nav>
+        <nav id="group-list" class="group-list" aria-label="グループ一覧"></nav>
       </aside>
 
       <main class="main-content">
@@ -80,14 +73,91 @@
           <span id="current-group-id" class="group-id-badge">ID: ---</span>
         </section>
 
-        <section id="task-list-region" class="task-list-region" aria-label="タスク一覧">
-          <p class="empty-hint">アプリ基盤のセットアップが完了しました。</p>
-        </section>
+        <form id="add-task-form" class="add-task-form" aria-label="タスクを追加">
+          <input
+            id="new-task-title"
+            class="text-input task-title-input"
+            type="text"
+            placeholder="新しいタスクを追加..."
+            autocomplete="off"
+            required
+          >
+          <input
+            id="new-task-due"
+            class="text-input task-due-input"
+            type="date"
+            aria-label="期限日"
+          >
+          <button class="text-btn primary-btn" type="submit">追加</button>
+        </form>
+
+        <section id="task-list-region" class="task-list-region" aria-label="タスク一覧"></section>
       </main>
     </div>
 
     <div id="toast-region" class="toast-region" aria-live="polite"></div>
   </div>
+
+  <dialog id="group-dialog" class="app-dialog">
+    <form id="group-dialog-form" class="dialog-form" method="dialog">
+      <h3 id="group-dialog-title" class="dialog-title">グループ</h3>
+      <label class="form-field">
+        <span class="form-label">グループ名</span>
+        <input id="group-name-input" class="text-input" type="text" required autocomplete="off">
+      </label>
+      <label id="group-slug-field" class="form-field">
+        <span class="form-label">英字スラッグ（任意・ファイル名用）</span>
+        <input
+          id="group-slug-input"
+          class="text-input"
+          type="text"
+          placeholder="例: shopping（未入力なら番号のみ）"
+          autocomplete="off"
+        >
+        <span id="group-id-preview" class="form-hint"></span>
+      </label>
+      <div class="dialog-actions">
+        <button id="group-dialog-cancel" class="text-btn" type="button">キャンセル</button>
+        <button class="text-btn primary-btn" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="task-edit-dialog" class="app-dialog">
+    <form id="task-edit-form" class="dialog-form" method="dialog">
+      <h3 class="dialog-title">タスクを編集</h3>
+      <label class="form-field">
+        <span class="form-label">タスク内容</span>
+        <input id="task-edit-title" class="text-input" type="text" required autocomplete="off">
+      </label>
+      <div class="form-field">
+        <span class="form-label">期限日</span>
+        <div class="inline-row">
+          <input id="task-edit-due" class="text-input" type="date">
+          <button id="task-edit-clear-due" class="text-btn" type="button">クリア</button>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button id="task-edit-cancel" class="text-btn" type="button">キャンセル</button>
+        <button class="text-btn primary-btn" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="task-move-dialog" class="app-dialog">
+    <form id="task-move-form" class="dialog-form" method="dialog">
+      <h3 class="dialog-title">タスクを別グループへ移動</h3>
+      <p id="task-move-label" class="dialog-description"></p>
+      <label class="form-field">
+        <span class="form-label">移動先グループ</span>
+        <select id="task-move-target" class="text-input"></select>
+      </label>
+      <div class="dialog-actions">
+        <button id="task-move-cancel" class="text-btn" type="button">キャンセル</button>
+        <button class="text-btn primary-btn" type="submit">移動</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="./js/main.js"></script>
 </body>

@@ -1,39 +1,83 @@
-// Application entry point (Phase 1 scaffold).
+// Application entry point connecting IndexedDB storage, todoStore, and UI components.
 
-export const APP_VERSION = "0.1.0";
+import { createIndexedDbAdapter } from "./storage/db.js";
+import { createTodoStore } from "./storage/todoStore.js";
+import { initGroupSidebar } from "./ui/groupSidebar.js";
+import { initTaskList } from "./ui/taskList.js";
+
+export const APP_VERSION = "0.3.0";
 
 /**
- * Bind mobile navigation drawer open/close handlers.
+ * Control full-screen mobile view switching between the group list and active task list.
  * @param {Document} doc
+ * @returns {{ showGroupsView: () => void, showTasksView: () => void }}
  */
-export function initSidebarDrawer(doc) {
-  const toggleBtn = doc.getElementById("menu-toggle-btn");
-  const sidebar = doc.getElementById("group-sidebar");
-  const backdrop = doc.getElementById("sidebar-backdrop");
+export function initMobileNavigation(doc) {
+  const appShell = doc.getElementById("app-shell");
+  const backBtn = doc.getElementById("menu-toggle-btn");
 
-  if (!toggleBtn || !sidebar || !backdrop) {
-    return;
+  if (!appShell || !backBtn) {
+    return {
+      showGroupsView() {},
+      showTasksView() {},
+    };
   }
 
-  const setOpen = (isOpen) => {
-    sidebar.classList.toggle("is-open", isOpen);
-    backdrop.hidden = !isOpen;
-    toggleBtn.setAttribute("aria-expanded", String(isOpen));
+  const showGroupsView = () => {
+    appShell.classList.add("mobile-view-groups");
+    appShell.classList.remove("mobile-view-tasks");
   };
 
-  toggleBtn.addEventListener("click", () => {
-    setOpen(!sidebar.classList.contains("is-open"));
-  });
+  const showTasksView = () => {
+    appShell.classList.add("mobile-view-tasks");
+    appShell.classList.remove("mobile-view-groups");
+  };
 
-  backdrop.addEventListener("click", () => {
-    setOpen(false);
-  });
+  backBtn.addEventListener("click", showGroupsView);
 
-  doc.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && sidebar.classList.contains("is-open")) {
-      setOpen(false);
-    }
-  });
+  return {
+    showGroupsView,
+    showTasksView,
+  };
+}
+
+/**
+ * Display a temporary toast notification without using innerHTML.
+ * @param {Document} doc
+ * @param {string} message
+ * @param {{ isError?: boolean, durationMs?: number }} [options={}]
+ */
+export function showToast(doc, message, options = {}) {
+  const regionEl = doc.getElementById("toast-region");
+  if (!regionEl) {
+    return;
+  }
+  const itemEl = doc.createElement("div");
+  itemEl.className = options.isError ? "toast-item is-error" : "toast-item";
+  itemEl.textContent = message;
+  regionEl.appendChild(itemEl);
+
+  const durationMs = options.durationMs ?? 4000;
+  setTimeout(() => {
+    itemEl.remove();
+  }, durationMs);
+}
+
+/**
+ * Update the header status badge for local-only mode (before Phase 7 sync integration).
+ * @param {Document} doc
+ * @param {number} dirtyCount
+ */
+function updateLocalStatusBadge(doc, dirtyCount) {
+  const badgeEl = doc.getElementById("sync-status-badge");
+  if (!badgeEl) {
+    return;
+  }
+  if (dirtyCount > 0) {
+    badgeEl.textContent = `🟡 未同期 (${dirtyCount})`;
+  } else {
+    badgeEl.textContent = "⚫ オフライン";
+  }
 }
 
 /**
@@ -54,13 +98,47 @@ export async function registerServiceWorker(nav) {
 }
 
 /**
- * Initialize the application shell in a browser environment.
+ * Initialize the application in a browser environment.
  */
-export function bootApp() {
+export async function bootApp() {
   if (typeof document === "undefined") {
     return;
   }
-  initSidebarDrawer(document);
+
+  const mobileNav = initMobileNavigation(document);
+  const handleError = (error) => {
+    console.error("Application error:", error);
+    const message = error instanceof Error ? error.message : String(error);
+    showToast(document, message, { isError: true });
+  };
+
+  try {
+    const storageAdapter = await createIndexedDbAdapter();
+    const store = createTodoStore(storageAdapter);
+
+    const groupSidebar = initGroupSidebar({
+      doc: document,
+      store,
+      onGroupSelected: () => mobileNav.showTasksView(),
+      onError: handleError,
+    });
+    const taskList = initTaskList({
+      doc: document,
+      store,
+      onError: handleError,
+    });
+
+    store.subscribe((state) => {
+      groupSidebar.render(state);
+      taskList.render(state);
+      updateLocalStatusBadge(document, state.dirtyCount);
+    });
+
+    await store.init();
+  } catch (error) {
+    handleError(error);
+  }
+
   if (typeof window !== "undefined" && typeof navigator !== "undefined") {
     window.addEventListener("load", () => {
       void registerServiceWorker(navigator);
@@ -68,4 +146,4 @@ export function bootApp() {
   }
 }
 
-bootApp();
+void bootApp();
