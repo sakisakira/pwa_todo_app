@@ -290,3 +290,93 @@ test("archiveCompletedTasks moves completed tasks to archiveQueue and updates di
   assert.equal(reloadedState.pendingArchiveCount, 1);
   assert.equal(reloadedState.dirtyCount, 2);
 });
+
+test("attachTaskImage, removeTaskImage, and runLocalAssetGc manage assets and dirtyCount accurately", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage, { now: () => "2026-11-28T17:55:00.000Z" });
+  await store.init();
+
+  await store.addTask("0001_inbox", {
+    title: "冷蔵庫チェック",
+    due: "2026-11-28",
+    repeat: "monthly",
+  });
+
+  const blob1 = new Blob(["jpeg-bytes-1"], { type: "image/jpeg" });
+  const blob2 = new Blob(["jpeg-bytes-2"], { type: "image/jpeg" });
+
+  await store.attachTaskImage("0001_inbox", 0, 0, {
+    filename: "20261128_img001.jpg",
+    blob: blob1,
+    alt: "写真1",
+  });
+  await store.attachTaskImage("0001_inbox", 0, 0, {
+    filename: "20261128_img002.jpg",
+    blob: blob2,
+    alt: "写真2",
+  });
+
+  // 1 dirty group + 2 unuploaded assets = 3
+  assert.equal(store.getState().pendingAssetCount, 2);
+  assert.equal(store.getState().dirtyCount, 3);
+  assert.ok((await store.getAssetBlob("20261128_img001.jpg")) instanceof Blob);
+
+  // Removing an unuploaded image referenced nowhere else cleans up its local Blob.
+  await store.removeTaskImage("0001_inbox", 0, 0, 1);
+  assert.equal(await store.getAssetBlob("20261128_img002.jpg"), null);
+  assert.equal(store.getState().pendingAssetCount, 1);
+
+  // Split recurring task -> both completed and next task now reference img001.jpg.
+  await store.toggleTask("0001_inbox", 0, 0, "2026-11-28");
+  // Remove image from completed task only -> next task still references img001.jpg, so Blob must stay.
+  await store.removeTaskImage("0001_inbox", 0, 0, 0);
+  assert.ok((await store.getAssetBlob("20261128_img001.jpg")) instanceof Blob);
+
+  // Seed an uploaded orphan asset and verify GC removes only the uploaded orphan.
+  await storage.putAsset({
+    filename: "20261101_old001.jpg",
+    blob: new Blob(["old"], { type: "image/jpeg" }),
+    uploaded: true,
+    size: 3,
+    createdAt: "2026-11-01T00:00:00.000Z",
+  });
+  const gcResult = await store.runLocalAssetGc();
+  assert.deepEqual(gcResult.removedFiles, ["20261101_old001.jpg"]);
+  assert.equal(await store.getAssetBlob("20261101_old001.jpg"), null);
+  assert.ok((await store.getAssetBlob("20261128_img001.jpg")) instanceof Blob);
+});
+
+test("attachTaskImage retries filename generation on local collision without overwriting existing asset", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+  await store.addTask("0001_inbox", { title: "衝突テスト" });
+
+  const firstBlob = new Blob(["first-image"], { type: "image/jpeg" });
+  const secondBlob = new Blob(["second-image"], { type: "image/jpeg" });
+
+  const first = await store.attachTaskImage("0001_inbox", 0, 0, {
+    filename: "20261128_aaaaaa.jpg",
+    blob: firstBlob,
+    alt: "1枚目",
+  });
+  assert.equal(first.filename, "20261128_aaaaaa.jpg");
+
+  // Force the first retry candidate to collide as well, then succeed on the next random value.
+  let callCount = 0;
+  const deterministicRandom = () => {
+    callCount += 1;
+    return callCount <= 6 ? 0 : 1 / 36;
+  };
+
+  const second = await store.attachTaskImage("0001_inbox", 0, 0, {
+    filename: "20261128_aaaaaa.jpg",
+    blob: secondBlob,
+    alt: "2枚目",
+    randomFn: deterministicRandom,
+  });
+
+  assert.equal(second.filename, "20261128_bbbbbb.jpg");
+  assert.equal(await (await store.getAssetBlob("20261128_aaaaaa.jpg"))?.text(), "first-image");
+  assert.equal(await (await store.getAssetBlob("20261128_bbbbbb.jpg"))?.text(), "second-image");
+});

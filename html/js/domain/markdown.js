@@ -5,7 +5,7 @@ import { isValidDateString, isValidRepeatRule } from "./recurrence.js";
 const TRAILING_DUE_PATTERN = /\s+`due:(\d{4}-\d{2}-\d{2})`$/;
 const TRAILING_REPEAT_PATTERN = /\s+`repeat:(daily|weekly|monthly|yearly|after-[1-9]\d*d)`$/;
 const TRAILING_ANY_META_PATTERN = /\s+(`(?:due|repeat):[^`]*`)$/;
-const ASSET_PATH_PATTERN = /^\.\.\/assets\/([^/?#]+)$/;
+export const ASSET_PATH_PATTERN = /^\.\.\/assets\/([^/?#]+)$/;
 
 /**
  * Extract trailing backtick metadata tokens (due / repeat) from a task line.

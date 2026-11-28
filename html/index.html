@@ -101,6 +101,14 @@
         </form>
 
         <section id="task-list-region" class="task-list-region" aria-label="タスク一覧"></section>
+        <input
+          id="task-image-input"
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          aria-hidden="true"
+        >
       </main>
     </div>
 
@@ -189,6 +197,22 @@
         <button class="text-btn primary-btn" type="submit">移動</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="image-preview-dialog" class="app-dialog image-preview-dialog">
+    <div class="dialog-form">
+      <div class="image-preview-header">
+        <h3 id="image-preview-title" class="dialog-title">画像プレビュー</h3>
+        <span id="image-preview-filename" class="form-hint"></span>
+      </div>
+      <div class="image-preview-stage">
+        <img id="image-preview-img" class="image-preview-img" alt="">
+      </div>
+      <div class="dialog-actions">
+        <button id="image-preview-delete" class="text-btn danger-btn" type="button">削除</button>
+        <button id="image-preview-close" class="text-btn primary-btn" type="button">閉じる</button>
+      </div>
+    </div>
   </dialog>
 
   <script type="module" src="./js/main.js"></script>

@@ -1,11 +1,12 @@
 // Application entry point connecting IndexedDB storage, todoStore, and UI components.
 
 import { createIndexedDbAdapter } from "./storage/db.js";
+import { createBlobUrlManager } from "./storage/imagePipeline.js";
 import { createTodoStore } from "./storage/todoStore.js";
 import { initGroupSidebar } from "./ui/groupSidebar.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.4.0";
+export const APP_VERSION = "0.5.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -139,6 +140,7 @@ export async function bootApp() {
   try {
     const storageAdapter = await createIndexedDbAdapter();
     const store = createTodoStore(storageAdapter);
+    const blobUrlManager = createBlobUrlManager();
 
     const groupSidebar = initGroupSidebar({
       doc: document,
@@ -149,9 +151,16 @@ export async function bootApp() {
     const taskList = initTaskList({
       doc: document,
       store,
+      blobUrlManager,
       showToast: (message, options) => showToast(document, message, options),
       onError: handleError,
     });
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", () => {
+        blobUrlManager.revokeAll();
+      });
+    }
 
     store.subscribe((state) => {
       groupSidebar.render(state);

@@ -1,6 +1,12 @@
-// Task list, subtask list, future folding, recurrence edit/split undo, archive, and warning banner.
+// Task list, subtask list, future folding, recurrence edit/split undo, archive, images, and warning banner.
 
+import {
+  extractFilenameFromAssetPath,
+  generateAssetFilename,
+  sanitizeImageAlt,
+} from "../domain/assets.js";
 import { isFutureTask, isOverdueTask } from "../domain/recurrence.js";
+import { compressImageToJpeg } from "../storage/imagePipeline.js";
 
 const LOOKAHEAD_OPTIONS = [
   { value: 0, label: "当日" },
@@ -101,15 +107,16 @@ function attachScopedHandleDrag(itemEl, handleEl, scopeKey, index, dragCtx) {
 }
 
 /**
- * Initialize the main task list UI, quick-add form, archive button, and edit/move modals.
+ * Initialize the main task list UI, quick-add form, archive button, image attachment, and edit/move modals.
  * @param {{
  *   doc: Document,
  *   store: ReturnType<import("../storage/todoStore.js").createTodoStore>,
+ *   blobUrlManager?: ReturnType<import("../storage/imagePipeline.js").createBlobUrlManager>,
  *   showToast?: (message: string, options?: { isError?: boolean, durationMs?: number, actionLabel?: string, onAction?: () => void }) => void,
  *   onError?: (err: unknown) => void
  * }} params
  */
-export function initTaskList({ doc, store, showToast, onError }) {
+export function initTaskList({ doc, store, blobUrlManager, showToast, onError }) {
   const addTaskFormEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("add-task-form"));
   const addTaskTitleEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-title"));
   const addTaskDueEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-due"));
@@ -118,6 +125,20 @@ export function initTaskList({ doc, store, showToast, onError }) {
   const archiveBtnEl = /** @type {HTMLButtonElement | null} */ (
     doc.getElementById("archive-completed-btn")
   );
+  const imageInputEl = /** @type {HTMLInputElement | null} */ (
+    doc.getElementById("task-image-input")
+  );
+
+  const previewDialogEl = /** @type {HTMLDialogElement | null} */ (
+    doc.getElementById("image-preview-dialog")
+  );
+  const previewTitleEl = doc.getElementById("image-preview-title");
+  const previewFilenameEl = doc.getElementById("image-preview-filename");
+  const previewImgEl = /** @type {HTMLImageElement | null} */ (
+    doc.getElementById("image-preview-img")
+  );
+  const previewDeleteBtn = doc.getElementById("image-preview-delete");
+  const previewCloseBtn = doc.getElementById("image-preview-close");
 
   const editDialogEl = /** @type {HTMLDialogElement | null} */ (doc.getElementById("task-edit-dialog"));
   const editFormEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("task-edit-form"));
@@ -149,12 +170,17 @@ export function initTaskList({ doc, store, showToast, onError }) {
   let editTarget = null;
   /** @type {{ groupId: string, sectionIndex: number, taskIndex: number } | null} */
   let moveTarget = null;
+  /** @type {{ groupId: string, sectionIndex: number, taskIndex: number } | null} */
+  let attachTarget = null;
+  /** @type {{ groupId: string, sectionIndex: number, taskIndex: number, imageIndex: number } | null} */
+  let previewTarget = null;
   /** @type {{ scopeKey: string, index: number } | null} */
   let activeDrag = null;
   /** @type {Set<string>} */
   const openSubtaskForms = new Set();
   /** @type {Set<string>} */
   const openFutureGroups = new Set();
+  let renderGeneration = 0;
 
   const runSafe = async (fn) => {
     try {
@@ -286,6 +312,78 @@ export function initTaskList({ doc, store, showToast, onError }) {
       void runSafe(() =>
         store.moveTaskToGroup(target.groupId, target.sectionIndex, target.taskIndex, toGroupId),
       );
+    });
+  }
+
+  if (imageInputEl) {
+    imageInputEl.addEventListener("change", () => {
+      const files = imageInputEl.files ? [...imageInputEl.files] : [];
+      imageInputEl.value = "";
+      if (files.length === 0 || !attachTarget) {
+        return;
+      }
+      const target = attachTarget;
+      attachTarget = null;
+
+      void runSafe(async () => {
+        const today = getLocalTodayDateString();
+        let attachedCount = 0;
+        let totalBytes = 0;
+
+        for (const file of files) {
+          const compressed = await compressImageToJpeg(file);
+          const filename = generateAssetFilename(today);
+          const alt = sanitizeImageAlt(file.name);
+          await store.attachTaskImage(target.groupId, target.sectionIndex, target.taskIndex, {
+            filename,
+            blob: compressed.blob,
+            alt,
+          });
+          attachedCount += 1;
+          totalBytes += compressed.size;
+        }
+
+        if (attachedCount > 0) {
+          const totalKb = Math.max(1, Math.round(totalBytes / 1024));
+          showToast?.(`${attachedCount} 枚の画像を添付しました（計 ${totalKb} KB / JPEG）`, {
+            durationMs: 3500,
+          });
+        }
+      });
+    });
+  }
+
+  if (previewCloseBtn && previewDialogEl) {
+    previewCloseBtn.addEventListener("click", () => {
+      previewDialogEl.close();
+    });
+  }
+
+  if (previewDeleteBtn && previewDialogEl) {
+    previewDeleteBtn.addEventListener("click", () => {
+      if (!previewTarget) {
+        return;
+      }
+      const target = previewTarget;
+      previewTarget = null;
+      previewDialogEl.close();
+      void runSafe(() =>
+        store.removeTaskImage(
+          target.groupId,
+          target.sectionIndex,
+          target.taskIndex,
+          target.imageIndex,
+        ),
+      );
+    });
+  }
+
+  if (previewDialogEl) {
+    previewDialogEl.addEventListener("close", () => {
+      previewTarget = null;
+      if (previewImgEl) {
+        previewImgEl.removeAttribute("src");
+      }
     });
   }
 
@@ -525,6 +623,98 @@ export function initTaskList({ doc, store, showToast, onError }) {
   }
 
   /**
+   * Open the enlarged image preview dialog using an already-resolved Blob URL.
+   */
+  function openImagePreview({ groupId, sectionIndex, taskIndex, imageIndex, alt, filename, url }) {
+    if (!previewDialogEl || !previewImgEl || !previewTitleEl || !previewFilenameEl) {
+      return;
+    }
+    previewTarget = { groupId, sectionIndex, taskIndex, imageIndex };
+    previewTitleEl.textContent = alt || "画像プレビュー";
+    previewFilenameEl.textContent = filename;
+    previewImgEl.src = url;
+    previewImgEl.alt = alt || filename;
+    previewDialogEl.showModal();
+  }
+
+  /**
+   * Build the thumbnail strip for attached task images and load cached Blobs asynchronously.
+   */
+  function buildTaskImagesArea(groupId, sectionIndex, taskIndex, task, generation) {
+    const rowEl = doc.createElement("div");
+    rowEl.className = "task-images-row";
+
+    task.images.forEach((img, imageIndex) => {
+      const filename = extractFilenameFromAssetPath(img.path);
+      const wrapEl = doc.createElement("div");
+      wrapEl.className = "task-image-thumb-wrap";
+
+      const thumbBtn = doc.createElement("button");
+      thumbBtn.type = "button";
+      thumbBtn.className = "task-image-thumb-btn";
+      thumbBtn.title = img.alt || filename || "添付画像";
+
+      const placeholderEl = doc.createElement("span");
+      placeholderEl.className = "task-image-placeholder";
+      placeholderEl.textContent = filename ? "読込中..." : "未対応";
+      thumbBtn.appendChild(placeholderEl);
+
+      const removeBtn = doc.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "task-image-remove-btn";
+      removeBtn.textContent = "×";
+      removeBtn.title = "画像を削除";
+      removeBtn.setAttribute("aria-label", `画像「${img.alt || filename}」を削除`);
+      removeBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void runSafe(() => store.removeTaskImage(groupId, sectionIndex, taskIndex, imageIndex));
+      });
+
+      wrapEl.append(thumbBtn, removeBtn);
+      rowEl.appendChild(wrapEl);
+
+      if (filename && blobUrlManager) {
+        void store
+          .getAssetBlob(filename)
+          .then((blob) => {
+            if (generation !== renderGeneration) {
+              return;
+            }
+            if (!blob) {
+              placeholderEl.textContent = "未取得";
+              return;
+            }
+            const url = blobUrlManager.getUrl(filename, blob);
+            const imgEl = doc.createElement("img");
+            imgEl.className = "task-image-thumb";
+            imgEl.src = url;
+            imgEl.alt = img.alt || filename;
+            thumbBtn.replaceChildren(imgEl);
+            thumbBtn.addEventListener("click", () => {
+              openImagePreview({
+                groupId,
+                sectionIndex,
+                taskIndex,
+                imageIndex,
+                alt: img.alt,
+                filename,
+                url,
+              });
+            });
+          })
+          .catch((error) => {
+            console.warn("Failed to load cached asset:", filename, error);
+            if (generation === renderGeneration) {
+              placeholderEl.textContent = "エラー";
+            }
+          });
+      }
+    });
+
+    return rowEl;
+  }
+
+  /**
    * Build a task card element bound to its underlying sectionIndex and taskIndex.
    */
   function buildTaskCard({
@@ -537,6 +727,7 @@ export function initTaskList({ doc, store, showToast, onError }) {
     allGroups,
     dragScopeKey,
     taskDragCtx,
+    generation,
   }) {
     const { task, taskIndex } = entry;
     const taskKey = `${selectedGroup.id}:${sectionIndex}:${taskIndex}`;
@@ -677,6 +868,25 @@ export function initTaskList({ doc, store, showToast, onError }) {
       render(store.getState());
     });
 
+    const addImgBtn = doc.createElement("button");
+    addImgBtn.type = "button";
+    addImgBtn.className = "mini-btn";
+    addImgBtn.textContent = "🖼";
+    addImgBtn.title = "画像を添付";
+    addImgBtn.setAttribute("aria-label", `タスク「${task.title}」に画像を添付`);
+    addImgBtn.disabled = !imageInputEl;
+    addImgBtn.addEventListener("click", () => {
+      if (!imageInputEl) {
+        return;
+      }
+      attachTarget = {
+        groupId: selectedGroup.id,
+        sectionIndex,
+        taskIndex,
+      };
+      imageInputEl.click();
+    });
+
     const editBtn = doc.createElement("button");
     editBtn.type = "button";
     editBtn.className = "mini-btn";
@@ -705,9 +915,15 @@ export function initTaskList({ doc, store, showToast, onError }) {
       void runSafe(() => store.deleteTask(selectedGroup.id, sectionIndex, taskIndex));
     });
 
-    actionsEl.append(upBtn, downBtn, addSubBtn, editBtn, moveBtn, deleteBtn);
+    actionsEl.append(upBtn, downBtn, addSubBtn, addImgBtn, editBtn, moveBtn, deleteBtn);
     mainRowEl.append(handleEl, checkboxEl, bodyEl, actionsEl);
     cardEl.appendChild(mainRowEl);
+
+    if (task.images.length > 0) {
+      cardEl.appendChild(
+        buildTaskImagesArea(selectedGroup.id, sectionIndex, taskIndex, task, generation),
+      );
+    }
 
     if (task.subtasks.length > 0 || openSubtaskForms.has(taskKey)) {
       cardEl.appendChild(buildSubtaskArea(selectedGroup.id, sectionIndex, taskIndex, task));
@@ -721,10 +937,14 @@ export function initTaskList({ doc, store, showToast, onError }) {
    * @param {ReturnType<typeof store.getState>} state
    */
   function render(state) {
+    renderGeneration += 1;
+    const generation = renderGeneration;
+
     const selectedGroup = state.selectedGroup;
     const documentModel = state.selectedDocument;
 
     if (!selectedGroup || !documentModel) {
+      blobUrlManager?.retainOnly([]);
       renderWarningsBanner([]);
       if (archiveBtnEl) {
         archiveBtnEl.hidden = true;
@@ -738,14 +958,23 @@ export function initTaskList({ doc, store, showToast, onError }) {
 
     renderWarningsBanner(documentModel.warnings);
 
+    // Revoke Blob URLs for assets not present in the currently rendered group.
+    const renderedFilenames = new Set();
     let completedCount = 0;
     for (const section of documentModel.sections) {
       for (const task of section.tasks) {
         if (task.completed) {
           completedCount += 1;
         }
+        for (const img of task.images) {
+          const filename = extractFilenameFromAssetPath(img.path);
+          if (filename) {
+            renderedFilenames.add(filename);
+          }
+        }
       }
     }
+    blobUrlManager?.retainOnly(renderedFilenames);
     if (archiveBtnEl) {
       archiveBtnEl.hidden = completedCount === 0;
       archiveBtnEl.textContent = `完了済みを整理 (${completedCount})`;
@@ -802,6 +1031,7 @@ export function initTaskList({ doc, store, showToast, onError }) {
               allGroups: state.groups,
               dragScopeKey: `task:${selectedGroup.id}:${sectionIndex}:active`,
               taskDragCtx,
+              generation,
             }),
           );
         });
@@ -865,6 +1095,7 @@ export function initTaskList({ doc, store, showToast, onError }) {
             allGroups: state.groups,
             dragScopeKey: `task:${selectedGroup.id}:${mainSectionIndex}:future`,
             taskDragCtx: futureDragCtx,
+            generation,
           }),
         );
       });

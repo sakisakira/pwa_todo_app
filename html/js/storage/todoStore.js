@@ -1,7 +1,18 @@
 // Local-first application store coordinating domain logic and persistent storage.
 
+import {
+  buildAssetMarkdownPath,
+  extractFilenameFromAssetPath,
+  findGarbageCollectibleAssets,
+  generateAssetFilename,
+} from "../domain/assets.js";
 import { allocateGroupEntry, buildArchiveFilePath, createInitialGroupsData } from "../domain/groups.js";
-import { parseTaskDocument, serializeTask, serializeTaskDocument } from "../domain/markdown.js";
+import {
+  extractReferencedAssets,
+  parseTaskDocument,
+  serializeTask,
+  serializeTaskDocument,
+} from "../domain/markdown.js";
 import {
   isValidDateString,
   isValidRepeatRule,
@@ -88,6 +99,9 @@ export function createTodoStore(storage, options = {}) {
   /** @type {number} */
   let pendingArchiveCount = 0;
 
+  /** @type {number} */
+  let pendingAssetCount = 0;
+
   /** @type {Set<(state: ReturnType<typeof getState>) => void>} */
   const listeners = new Set();
 
@@ -100,7 +114,12 @@ export function createTodoStore(storage, options = {}) {
 
   function getDirtyCount() {
     const dirtyGroups = groups.filter((group) => group.dirty).length;
-    return dirtyGroups + (manifestMeta.dirty ? 1 : 0) + pendingArchiveCount;
+    return dirtyGroups + (manifestMeta.dirty ? 1 : 0) + pendingArchiveCount + pendingAssetCount;
+  }
+
+  async function refreshPendingAssetCount() {
+    const allAssets = await storage.getAllAssets();
+    pendingAssetCount = allAssets.filter((asset) => asset.uploaded !== true).length;
   }
 
   function persistUiState() {
@@ -124,6 +143,7 @@ export function createTodoStore(storage, options = {}) {
       },
       lookaheadDays,
       pendingArchiveCount,
+      pendingAssetCount,
       dirtyCount: getDirtyCount(),
     };
   }
@@ -196,6 +216,7 @@ export function createTodoStore(storage, options = {}) {
       const storedArchiveQueue = await storage.getAllArchiveQueue();
 
       pendingArchiveCount = storedArchiveQueue.length;
+      await refreshPendingAssetCount();
       lookaheadDays =
         Number.isInteger(storedUiState?.lookaheadDays) && storedUiState.lookaheadDays >= 0
           ? storedUiState.lookaheadDays
@@ -685,6 +706,144 @@ export function createTodoStore(storage, options = {}) {
         archivedCount: completedTasks.length,
         archiveFile,
       };
+    },
+
+    /**
+     * Save a compressed JPEG Blob in IndexedDB assets store and link it to a task.
+     * Retries filename generation if the candidate already exists locally.
+     * @param {string} groupId
+     * @param {number} sectionIndex
+     * @param {number} taskIndex
+     * @param {{ filename: string, blob: Blob, alt: string, randomFn?: () => number }} assetInput
+     * @returns {Promise<{ filename: string }>}
+     */
+    async attachTaskImage(groupId, sectionIndex, taskIndex, assetInput) {
+      const group = requireGroup(groupId);
+      const doc = parseTaskDocument(group.markdown);
+      if (!doc.title) {
+        doc.title = group.name;
+      }
+      const task = doc.sections[sectionIndex]?.tasks[taskIndex];
+      if (!task) {
+        throw new Error("Target task not found for image attachment.");
+      }
+
+      let filename = assetInput.filename;
+      const datePrefixMatch = /^(\d{4})(\d{2})(\d{2})_/.exec(filename);
+      const retryDate = datePrefixMatch
+        ? `${datePrefixMatch[1]}-${datePrefixMatch[2]}-${datePrefixMatch[3]}`
+        : formatLocalToday();
+
+      const maxRetries = 10;
+      for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+        const existsInStore = (await storage.getAsset(filename)) !== undefined;
+        const existsInGroups = groups.some((g) => extractReferencedAssets(g.markdown).has(filename));
+        if (!existsInStore && !existsInGroups) {
+          break;
+        }
+        if (attempt === maxRetries - 1) {
+          throw new Error("Failed to allocate a unique asset filename.");
+        }
+        filename = generateAssetFilename(retryDate, assetInput.randomFn);
+      }
+
+      const timestamp = now();
+      await storage.putAsset({
+        filename,
+        blob: assetInput.blob,
+        uploaded: false,
+        size: assetInput.blob?.size ?? 0,
+        createdAt: timestamp,
+      });
+
+      task.images.push({
+        alt: assetInput.alt || "添付画像",
+        path: buildAssetMarkdownPath(filename),
+      });
+
+      group.markdown = serializeTaskDocument(doc);
+      group.dirty = true;
+      group.updatedAt = timestamp;
+
+      await storage.putGroup(group);
+      await refreshPendingAssetCount();
+      emit();
+
+      return { filename };
+    },
+
+    /**
+     * Remove an image link from a task.
+     * If the image was never uploaded and is no longer referenced anywhere locally,
+     * delete the orphaned local Blob from IndexedDB.
+     * @param {string} groupId
+     * @param {number} sectionIndex
+     * @param {number} taskIndex
+     * @param {number} imageIndex
+     */
+    async removeTaskImage(groupId, sectionIndex, taskIndex, imageIndex) {
+      const group = requireGroup(groupId);
+      const doc = parseTaskDocument(group.markdown);
+      if (!doc.title) {
+        doc.title = group.name;
+      }
+      const task = doc.sections[sectionIndex]?.tasks[taskIndex];
+      if (!task || !task.images[imageIndex]) {
+        return;
+      }
+
+      const [removed] = task.images.splice(imageIndex, 1);
+      group.markdown = serializeTaskDocument(doc);
+      group.dirty = true;
+      group.updatedAt = now();
+
+      await storage.putGroup(group);
+
+      const removedFilename = extractFilenameFromAssetPath(removed.path);
+      if (removedFilename) {
+        const assetRecord = await storage.getAsset(removedFilename);
+        if (assetRecord && assetRecord.uploaded !== true) {
+          const stillReferencedInGroups = groups.some((g) =>
+            extractReferencedAssets(g.markdown).has(removedFilename),
+          );
+          const archiveItems = await storage.getAllArchiveQueue();
+          const stillReferencedInArchive = archiveItems.some((item) =>
+            extractReferencedAssets(`# archive\n\n${item.markdownBlock}\n`).has(removedFilename),
+          );
+          if (!stillReferencedInGroups && !stillReferencedInArchive) {
+            await storage.deleteAsset(removedFilename);
+          }
+        }
+      }
+
+      await refreshPendingAssetCount();
+      emit();
+    },
+
+    /**
+     * Retrieve a cached image Blob from IndexedDB by filename.
+     * @param {string} filename
+     * @returns {Promise<Blob | null>}
+     */
+    async getAssetBlob(filename) {
+      const record = await storage.getAsset(filename);
+      return record?.blob ?? null;
+    },
+
+    /**
+     * Delete uploaded local asset caches that are no longer referenced by any active group (spec 6.1).
+     * @returns {Promise<{ removedFiles: string[] }>}
+     */
+    async runLocalAssetGc() {
+      const allAssets = await storage.getAllAssets();
+      const activeMarkdowns = groups.map((group) => group.markdown);
+      const removable = findGarbageCollectibleAssets(allAssets, activeMarkdowns);
+
+      for (const filename of removable) {
+        await storage.deleteAsset(filename);
+      }
+      await refreshPendingAssetCount();
+      return { removedFiles: removable };
     },
 
     /**
