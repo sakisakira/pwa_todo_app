@@ -8,6 +8,7 @@
     content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' blob: data:; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self';"
   >
   <meta name="theme-color" content="#2563eb">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>ToDo App</title>
@@ -69,8 +70,16 @@
 
       <main class="main-content">
         <section class="group-header">
-          <h2 id="current-group-name" class="group-name">インボックス</h2>
-          <span id="current-group-id" class="group-id-badge">ID: ---</span>
+          <div class="group-header-title">
+            <h2 id="current-group-name" class="group-name">インボックス</h2>
+            <span id="current-group-id" class="group-id-badge">ID: ---</span>
+          </div>
+          <button
+            id="archive-completed-btn"
+            class="text-btn archive-btn"
+            type="button"
+            hidden
+          >完了済みを整理</button>
         </section>
 
         <form id="add-task-form" class="add-task-form" aria-label="タスクを追加">
@@ -135,6 +144,29 @@
         <div class="inline-row">
           <input id="task-edit-due" class="text-input" type="date">
           <button id="task-edit-clear-due" class="text-btn" type="button">クリア</button>
+        </div>
+      </div>
+      <div class="form-field">
+        <label class="form-label" for="task-edit-repeat-type">繰り返し</label>
+        <select id="task-edit-repeat-type" class="text-input">
+          <option value="">なし</option>
+          <option value="daily">毎日 (daily)</option>
+          <option value="weekly">毎週 (weekly)</option>
+          <option value="monthly">毎月 (monthly)</option>
+          <option value="yearly">毎年 (yearly)</option>
+          <option value="after">完了から N 日後 (after-Nd)</option>
+        </select>
+        <div id="task-edit-repeat-days-row" class="inline-row" hidden>
+          <input
+            id="task-edit-repeat-days"
+            class="text-input repeat-days-input"
+            type="number"
+            min="1"
+            step="1"
+            value="30"
+            aria-label="完了後の日数"
+          >
+          <span class="repeat-days-suffix">日後</span>
         </div>
       </div>
       <div class="dialog-actions">

@@ -33,6 +33,9 @@ test("index.html declares strict CSP without external CDN dependencies", async (
   assert.match(html, /href="\.\/css\/reset\.css"/);
   assert.match(html, /href="\.\/css\/app\.css"/);
   assert.match(html, /src="\.\/js\/main\.js"/);
+
+  // Ensure standard mobile-web-app-capable meta tag is present alongside iOS tag.
+  assert.match(html, /<meta name="mobile-web-app-capable" content="yes">/);
 });
 
 test("manifest.webmanifest is valid JSON using relative paths", async () => {

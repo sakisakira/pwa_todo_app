@@ -1,11 +1,27 @@
 // Local-first application store coordinating domain logic and persistent storage.
 
-import { allocateGroupEntry, createInitialGroupsData } from "../domain/groups.js";
-import { parseTaskDocument, serializeTaskDocument } from "../domain/markdown.js";
-import { isValidDateString } from "../domain/recurrence.js";
+import { allocateGroupEntry, buildArchiveFilePath, createInitialGroupsData } from "../domain/groups.js";
+import { parseTaskDocument, serializeTask, serializeTaskDocument } from "../domain/markdown.js";
+import {
+  isValidDateString,
+  isValidRepeatRule,
+  splitRecurringTaskOnComplete,
+} from "../domain/recurrence.js";
 
 const META_KEY_MANIFEST = "manifest";
 const META_KEY_UI_STATE = "uiState";
+
+/**
+ * Format the device's local calendar date as YYYY-MM-DD.
+ * @param {Date} [date=new Date()]
+ * @returns {string}
+ */
+function formatLocalToday(date = new Date()) {
+  const y = String(date.getFullYear()).padStart(4, "0");
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 /**
  * Reorder an item within an array and return a new array.
@@ -66,6 +82,12 @@ export function createTodoStore(storage, options = {}) {
   /** @type {string | null} */
   let selectedGroupId = null;
 
+  /** @type {number} */
+  let lookaheadDays = 0;
+
+  /** @type {number} */
+  let pendingArchiveCount = 0;
+
   /** @type {Set<(state: ReturnType<typeof getState>) => void>} */
   const listeners = new Set();
 
@@ -78,7 +100,14 @@ export function createTodoStore(storage, options = {}) {
 
   function getDirtyCount() {
     const dirtyGroups = groups.filter((group) => group.dirty).length;
-    return dirtyGroups + (manifestMeta.dirty ? 1 : 0);
+    return dirtyGroups + (manifestMeta.dirty ? 1 : 0) + pendingArchiveCount;
+  }
+
+  function persistUiState() {
+    return storage.putMeta(META_KEY_UI_STATE, {
+      selectedGroupId,
+      lookaheadDays,
+    });
   }
 
   function getState() {
@@ -93,6 +122,8 @@ export function createTodoStore(storage, options = {}) {
         ...manifestMeta,
         deletedGroupIds: [...manifestMeta.deletedGroupIds],
       },
+      lookaheadDays,
+      pendingArchiveCount,
       dirtyCount: getDirtyCount(),
     };
   }
@@ -162,6 +193,13 @@ export function createTodoStore(storage, options = {}) {
       const storedGroups = await storage.getAllGroups();
       const storedManifest = await storage.getMeta(META_KEY_MANIFEST);
       const storedUiState = await storage.getMeta(META_KEY_UI_STATE);
+      const storedArchiveQueue = await storage.getAllArchiveQueue();
+
+      pendingArchiveCount = storedArchiveQueue.length;
+      lookaheadDays =
+        Number.isInteger(storedUiState?.lookaheadDays) && storedUiState.lookaheadDays >= 0
+          ? storedUiState.lookaheadDays
+          : 0;
 
       if (storedGroups.length === 0) {
         const initial = createInitialGroupsData();
@@ -191,7 +229,7 @@ export function createTodoStore(storage, options = {}) {
 
         await storage.putGroups(groups);
         await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
-        await storage.putMeta(META_KEY_UI_STATE, { selectedGroupId });
+        await persistUiState();
       } else {
         groups = storedGroups;
         manifestMeta = storedManifest
@@ -231,7 +269,23 @@ export function createTodoStore(storage, options = {}) {
         return;
       }
       selectedGroupId = groupId;
-      await storage.putMeta(META_KEY_UI_STATE, { selectedGroupId });
+      await persistUiState();
+      emit();
+    },
+
+    /**
+     * Set how many days ahead future tasks surface into the main list.
+     * @param {number} days
+     */
+    async setLookaheadDays(days) {
+      if (!Number.isInteger(days) || days < 0) {
+        throw new RangeError(`lookaheadDays must be a non-negative integer: ${days}`);
+      }
+      if (lookaheadDays === days) {
+        return;
+      }
+      lookaheadDays = days;
+      await persistUiState();
       emit();
     },
 
@@ -270,7 +324,7 @@ export function createTodoStore(storage, options = {}) {
 
       await storage.putGroup(record);
       await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
-      await storage.putMeta(META_KEY_UI_STATE, { selectedGroupId });
+      await persistUiState();
       emit();
       return { ...record };
     },
@@ -352,14 +406,14 @@ export function createTodoStore(storage, options = {}) {
       await storage.deleteGroup(groupId);
       await storage.putGroups(groups);
       await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
-      await storage.putMeta(META_KEY_UI_STATE, { selectedGroupId });
+      await persistUiState();
       emit();
     },
 
     /**
      * Add a new task to the primary section of a group.
      * @param {string} groupId
-     * @param {{ title: string, due?: string | null }} input
+     * @param {{ title: string, due?: string | null, repeat?: string | null }} input
      */
     async addTask(groupId, input) {
       const trimmedTitle = String(input?.title ?? "").trim();
@@ -367,6 +421,7 @@ export function createTodoStore(storage, options = {}) {
         throw new Error("Task title must not be empty.");
       }
       const due = input?.due && isValidDateString(input.due) ? input.due : null;
+      const repeat = input?.repeat && isValidRepeatRule(input.repeat) ? input.repeat : null;
 
       await mutateGroupDocument(groupId, (doc) => {
         const mainSection = ensureMainSection(doc);
@@ -374,7 +429,7 @@ export function createTodoStore(storage, options = {}) {
           title: trimmedTitle,
           completed: false,
           due,
-          repeat: null,
+          repeat,
           subtasks: [],
           images: [],
         });
@@ -382,11 +437,11 @@ export function createTodoStore(storage, options = {}) {
     },
 
     /**
-     * Update an existing task's title and/or due date.
+     * Update an existing task's title, due date, and/or repeat rule.
      * @param {string} groupId
      * @param {number} sectionIndex
      * @param {number} taskIndex
-     * @param {{ title?: string, due?: string | null }} patch
+     * @param {{ title?: string, due?: string | null, repeat?: string | null }} patch
      */
     async updateTask(groupId, sectionIndex, taskIndex, patch) {
       await mutateGroupDocument(groupId, (doc) => {
@@ -404,25 +459,87 @@ export function createTodoStore(storage, options = {}) {
         if (patch.due !== undefined) {
           task.due = patch.due && isValidDateString(patch.due) ? patch.due : null;
         }
+        if (patch.repeat !== undefined) {
+          task.repeat = patch.repeat && isValidRepeatRule(patch.repeat) ? patch.repeat : null;
+        }
         return true;
       });
     },
 
     /**
-     * Toggle the completion checkbox of a task.
+     * Toggle a task checkbox.
+     * Checking off an incomplete recurring task immediately splits it into a completed
+     * instance and a freshly scheduled next instance, returning undo metadata.
      * @param {string} groupId
      * @param {number} sectionIndex
      * @param {number} taskIndex
+     * @param {string} [completedDate]
+     * @returns {Promise<{ split: false } | { split: true, nextDue: string, previousMarkdown: string, afterMarkdown: string }>}
      */
-    async toggleTask(groupId, sectionIndex, taskIndex) {
-      await mutateGroupDocument(groupId, (doc) => {
-        const task = doc.sections[sectionIndex]?.tasks[taskIndex];
-        if (!task) {
-          return false;
+    async toggleTask(groupId, sectionIndex, taskIndex, completedDate) {
+      const group = requireGroup(groupId);
+      const previousMarkdown = group.markdown;
+      const doc = parseTaskDocument(previousMarkdown);
+      if (!doc.title) {
+        doc.title = group.name;
+      }
+
+      const section = doc.sections[sectionIndex];
+      const task = section?.tasks[taskIndex];
+      if (!section || !task) {
+        return { split: false };
+      }
+
+      if (!task.completed && isValidRepeatRule(task.repeat)) {
+        const effectiveDate =
+          completedDate && isValidDateString(completedDate) ? completedDate : formatLocalToday();
+        const { completedTask, nextTask } = splitRecurringTaskOnComplete(task, effectiveDate);
+        if (nextTask) {
+          section.tasks.splice(taskIndex, 1, completedTask, nextTask);
+          const afterMarkdown = serializeTaskDocument(doc);
+          group.markdown = afterMarkdown;
+          group.dirty = true;
+          group.updatedAt = now();
+          await storage.putGroup(group);
+          emit();
+
+          return {
+            split: true,
+            nextDue: /** @type {string} */ (nextTask.due),
+            previousMarkdown,
+            afterMarkdown,
+          };
         }
-        task.completed = !task.completed;
-        return true;
-      });
+      }
+
+      task.completed = !task.completed;
+      group.markdown = serializeTaskDocument(doc);
+      group.dirty = true;
+      group.updatedAt = now();
+      await storage.putGroup(group);
+      emit();
+      return { split: false };
+    },
+
+    /**
+     * Safely undo a recent group Markdown mutation (e.g. recurring task split)
+     * only if no subsequent edit has changed the group's Markdown.
+     * @param {string} groupId
+     * @param {string} previousMarkdown
+     * @param {string} expectedCurrentMarkdown
+     * @returns {Promise<boolean>}
+     */
+    async undoTaskChange(groupId, previousMarkdown, expectedCurrentMarkdown) {
+      const group = requireGroup(groupId);
+      if (group.markdown !== expectedCurrentMarkdown) {
+        return false;
+      }
+      group.markdown = previousMarkdown;
+      group.dirty = true;
+      group.updatedAt = now();
+      await storage.putGroup(group);
+      emit();
+      return true;
     },
 
     /**
@@ -509,6 +626,65 @@ export function createTodoStore(storage, options = {}) {
 
       await storage.putGroups([sourceGroup, targetGroup]);
       emit();
+    },
+
+    /**
+     * Move all completed tasks in a group into the yearly archiveQueue and remove them
+     * from the active group Markdown (two-stage archive per spec 5.3).
+     * @param {string} groupId
+     * @param {number} [year=new Date().getFullYear()]
+     * @returns {Promise<{ archivedCount: number, archiveFile: string | null }>}
+     */
+    async archiveCompletedTasks(groupId, year = new Date().getFullYear()) {
+      const group = requireGroup(groupId);
+      const doc = parseTaskDocument(group.markdown);
+      if (!doc.title) {
+        doc.title = group.name;
+      }
+
+      const completedTasks = [];
+      for (const section of doc.sections) {
+        const remaining = [];
+        for (const task of section.tasks) {
+          if (task.completed) {
+            completedTasks.push(task);
+          } else {
+            remaining.push(task);
+          }
+        }
+        section.tasks = remaining;
+      }
+
+      if (completedTasks.length === 0) {
+        return { archivedCount: 0, archiveFile: null };
+      }
+
+      const archiveFile = buildArchiveFilePath(group.id, year);
+      const markdownBlock = completedTasks.map((task) => serializeTask(task)).join("\n");
+      const timestamp = now();
+
+      await storage.enqueueArchive({
+        groupId: group.id,
+        groupName: group.name,
+        archiveFile,
+        year,
+        markdownBlock,
+        taskCount: completedTasks.length,
+        createdAt: timestamp,
+      });
+
+      group.markdown = serializeTaskDocument(doc);
+      group.dirty = true;
+      group.updatedAt = timestamp;
+      pendingArchiveCount += 1;
+
+      await storage.putGroup(group);
+      emit();
+
+      return {
+        archivedCount: completedTasks.length,
+        archiveFile,
+      };
     },
 
     /**

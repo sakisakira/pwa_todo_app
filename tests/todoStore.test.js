@@ -179,3 +179,114 @@ test("selectedDocument surfaces Markdown parse warnings for UI banner display", 
   const state = await store.init();
   assert.equal(state.selectedDocument?.warnings.length, 2);
 });
+
+test("toggleTask splits recurring tasks immediately and undoTaskChange restores safely", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage, { now: () => "2026-11-28T17:15:00.000Z" });
+  await store.init();
+
+  await store.addTask("0001_inbox", {
+    title: "フィルター交換",
+    due: "2026-11-28",
+    repeat: "after-30d",
+  });
+  await store.addSubtask("0001_inbox", 0, 0, "予備を出す");
+  await store.toggleSubtask("0001_inbox", 0, 0, 0);
+
+  const toggleResult = await store.toggleTask("0001_inbox", 0, 0, "2026-11-28");
+  assert.equal(toggleResult.split, true);
+  if (toggleResult.split) {
+    assert.equal(toggleResult.nextDue, "2026-12-28");
+
+    const tasksAfterSplit = store.getState().selectedDocument?.sections[0].tasks ?? [];
+    assert.equal(tasksAfterSplit.length, 2);
+    assert.equal(tasksAfterSplit[0].completed, true);
+    assert.equal(tasksAfterSplit[0].repeat, null);
+    assert.equal(tasksAfterSplit[0].subtasks[0].completed, true);
+
+    assert.equal(tasksAfterSplit[1].completed, false);
+    assert.equal(tasksAfterSplit[1].due, "2026-12-28");
+    assert.equal(tasksAfterSplit[1].repeat, "after-30d");
+    assert.equal(tasksAfterSplit[1].subtasks[0].completed, false);
+
+    // Undo restores the exact pre-split state when no intervening edits occurred.
+    const undone = await store.undoTaskChange(
+      "0001_inbox",
+      toggleResult.previousMarkdown,
+      toggleResult.afterMarkdown,
+    );
+    assert.equal(undone, true);
+    const tasksAfterUndo = store.getState().selectedDocument?.sections[0].tasks ?? [];
+    assert.equal(tasksAfterUndo.length, 1);
+    assert.equal(tasksAfterUndo[0].completed, false);
+    assert.equal(tasksAfterUndo[0].repeat, "after-30d");
+
+    // Re-split, perform another edit, and confirm stale undo is safely rejected.
+    const secondSplit = await store.toggleTask("0001_inbox", 0, 0, "2026-11-28");
+    assert.equal(secondSplit.split, true);
+    await store.addTask("0001_inbox", { title: "別の追加タスク" });
+    if (secondSplit.split) {
+      const staleUndone = await store.undoTaskChange(
+        "0001_inbox",
+        secondSplit.previousMarkdown,
+        secondSplit.afterMarkdown,
+      );
+      assert.equal(staleUndone, false);
+    }
+  }
+});
+
+test("setLookaheadDays persists across reloads", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store1 = createTodoStore(storage);
+  await store1.init();
+  assert.equal(store1.getState().lookaheadDays, 0);
+
+  await store1.setLookaheadDays(3);
+  assert.equal(store1.getState().lookaheadDays, 3);
+
+  const store2 = createTodoStore(storage);
+  const restored = await store2.init();
+  assert.equal(restored.lookaheadDays, 3);
+});
+
+test("archiveCompletedTasks moves completed tasks to archiveQueue and updates dirtyCount", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage, { now: () => "2026-11-28T17:20:00.000Z" });
+  await store.init();
+
+  await store.addTask("0001_inbox", { title: "完了タスクA", due: "2026-11-20" });
+  await store.addSubtask("0001_inbox", 0, 0, "完了サブタスク");
+  await store.toggleSubtask("0001_inbox", 0, 0, 0);
+  await store.toggleTask("0001_inbox", 0, 0);
+  await store.addTask("0001_inbox", { title: "未完了タスクB" });
+
+  const archived = await store.archiveCompletedTasks("0001_inbox", 2026);
+  assert.deepEqual(archived, {
+    archivedCount: 1,
+    archiveFile: "archive/0001_inbox_2026.md",
+  });
+
+  const remaining = store.getState().selectedDocument?.sections[0].tasks ?? [];
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].title, "未完了タスクB");
+
+  const queue = await storage.getAllArchiveQueue();
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].groupId, "0001_inbox");
+  assert.equal(queue[0].groupName, "インボックス");
+  assert.equal(queue[0].archiveFile, "archive/0001_inbox_2026.md");
+  assert.equal(queue[0].taskCount, 1);
+  assert.match(queue[0].markdownBlock, /- \[x\] 完了タスクA `due:2026-11-20`/);
+  assert.match(queue[0].markdownBlock, /  - \[x\] 完了サブタスク/);
+
+  // 1 dirty group + 1 pending archive item = 2
+  assert.equal(store.getState().pendingArchiveCount, 1);
+  assert.equal(store.getState().dirtyCount, 2);
+
+  // Confirm pendingArchiveCount restores after reload.
+  const reloadedStore = createTodoStore(storage);
+  const reloadedState = await reloadedStore.init();
+  assert.equal(reloadedState.pendingArchiveCount, 1);
+  assert.equal(reloadedState.dirtyCount, 2);
+});

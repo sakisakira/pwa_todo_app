@@ -1,6 +1,13 @@
-// Task list, subtask list, parse warning banner, and task edit/move dialogs.
+// Task list, subtask list, future folding, recurrence edit/split undo, archive, and warning banner.
 
-import { isOverdueTask } from "../domain/recurrence.js";
+import { isFutureTask, isOverdueTask } from "../domain/recurrence.js";
+
+const LOOKAHEAD_OPTIONS = [
+  { value: 0, label: "当日" },
+  { value: 1, label: "1日前" },
+  { value: 3, label: "3日前" },
+  { value: 7, label: "7日前" },
+];
 
 /**
  * Format the device's local calendar date as YYYY-MM-DD.
@@ -12,6 +19,19 @@ export function getLocalTodayDateString(date = new Date()) {
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+/**
+ * Format YYYY-MM-DD as MM/DD for compact toast display.
+ * @param {string} dateStr
+ * @returns {string}
+ */
+function formatShortMonthDay(dateStr) {
+  const parts = String(dateStr).split("-");
+  if (parts.length !== 3) {
+    return dateStr;
+  }
+  return `${parts[1]}/${parts[2]}`;
 }
 
 /**
@@ -81,25 +101,36 @@ function attachScopedHandleDrag(itemEl, handleEl, scopeKey, index, dragCtx) {
 }
 
 /**
- * Initialize the main task list UI, quick-add form, and edit/move modals.
+ * Initialize the main task list UI, quick-add form, archive button, and edit/move modals.
  * @param {{
  *   doc: Document,
  *   store: ReturnType<import("../storage/todoStore.js").createTodoStore>,
+ *   showToast?: (message: string, options?: { isError?: boolean, durationMs?: number, actionLabel?: string, onAction?: () => void }) => void,
  *   onError?: (err: unknown) => void
  * }} params
  */
-export function initTaskList({ doc, store, onError }) {
+export function initTaskList({ doc, store, showToast, onError }) {
   const addTaskFormEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("add-task-form"));
   const addTaskTitleEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-title"));
   const addTaskDueEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-due"));
   const taskListRegionEl = doc.getElementById("task-list-region");
   const alertBannerEl = doc.getElementById("alert-banner-region");
+  const archiveBtnEl = /** @type {HTMLButtonElement | null} */ (
+    doc.getElementById("archive-completed-btn")
+  );
 
   const editDialogEl = /** @type {HTMLDialogElement | null} */ (doc.getElementById("task-edit-dialog"));
   const editFormEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("task-edit-form"));
   const editTitleEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("task-edit-title"));
   const editDueEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("task-edit-due"));
   const editClearDueBtn = doc.getElementById("task-edit-clear-due");
+  const editRepeatTypeEl = /** @type {HTMLSelectElement | null} */ (
+    doc.getElementById("task-edit-repeat-type")
+  );
+  const editRepeatDaysRowEl = doc.getElementById("task-edit-repeat-days-row");
+  const editRepeatDaysEl = /** @type {HTMLInputElement | null} */ (
+    doc.getElementById("task-edit-repeat-days")
+  );
   const editCancelBtn = doc.getElementById("task-edit-cancel");
 
   const moveDialogEl = /** @type {HTMLDialogElement | null} */ (doc.getElementById("task-move-dialog"));
@@ -122,6 +153,8 @@ export function initTaskList({ doc, store, onError }) {
   let activeDrag = null;
   /** @type {Set<string>} */
   const openSubtaskForms = new Set();
+  /** @type {Set<string>} */
+  const openFutureGroups = new Set();
 
   const runSafe = async (fn) => {
     try {
@@ -134,6 +167,36 @@ export function initTaskList({ doc, store, onError }) {
       }
     }
   };
+
+  function syncRepeatDaysVisibility() {
+    if (!editRepeatTypeEl || !editRepeatDaysRowEl) {
+      return;
+    }
+    editRepeatDaysRowEl.hidden = editRepeatTypeEl.value !== "after";
+  }
+
+  if (editRepeatTypeEl) {
+    editRepeatTypeEl.addEventListener("change", syncRepeatDaysVisibility);
+  }
+
+  if (archiveBtnEl) {
+    archiveBtnEl.addEventListener("click", () => {
+      const state = store.getState();
+      if (!state.selectedGroupId) {
+        return;
+      }
+      const groupId = state.selectedGroupId;
+      void runSafe(async () => {
+        const result = await store.archiveCompletedTasks(groupId, new Date().getFullYear());
+        if (result.archivedCount > 0) {
+          showToast?.(
+            `${result.archivedCount} 件の完了タスクをアーカイブ待ちへ移動しました`,
+            { durationMs: 3500 },
+          );
+        }
+      });
+    });
+  }
 
   if (addTaskFormEl && addTaskTitleEl && addTaskDueEl) {
     addTaskFormEl.addEventListener("submit", (event) => {
@@ -175,11 +238,30 @@ export function initTaskList({ doc, store, onError }) {
         return;
       }
       const due = editDueEl.value || null;
+      let repeat = null;
+      if (editRepeatTypeEl) {
+        const repeatType = editRepeatTypeEl.value;
+        if (repeatType === "after") {
+          const parsedDays = Number.parseInt(editRepeatDaysEl?.value ?? "", 10);
+          if (!Number.isInteger(parsedDays) || parsedDays < 1) {
+            showToast?.("完了後の日数は 1 以上の整数を入力してください", { isError: true });
+            return;
+          }
+          repeat = `after-${parsedDays}d`;
+        } else if (repeatType) {
+          repeat = repeatType;
+        }
+      }
+
       const target = editTarget;
       editDialogEl.close();
 
       void runSafe(() =>
-        store.updateTask(target.groupId, target.sectionIndex, target.taskIndex, { title, due }),
+        store.updateTask(target.groupId, target.sectionIndex, target.taskIndex, {
+          title,
+          due,
+          repeat,
+        }),
       );
     });
   }
@@ -244,6 +326,19 @@ export function initTaskList({ doc, store, onError }) {
     editTarget = { groupId, sectionIndex, taskIndex };
     editTitleEl.value = task.title;
     editDueEl.value = task.due ?? "";
+
+    if (editRepeatTypeEl && editRepeatDaysEl) {
+      const afterMatch = typeof task.repeat === "string" ? /^after-(\d+)d$/.exec(task.repeat) : null;
+      if (afterMatch) {
+        editRepeatTypeEl.value = "after";
+        editRepeatDaysEl.value = afterMatch[1];
+      } else {
+        editRepeatTypeEl.value = task.repeat ?? "";
+        editRepeatDaysEl.value = "30";
+      }
+      syncRepeatDaysVisibility();
+    }
+
     editDialogEl.showModal();
     editTitleEl.focus();
     editTitleEl.select();
@@ -430,7 +525,199 @@ export function initTaskList({ doc, store, onError }) {
   }
 
   /**
-   * Render all task sections for the currently selected group.
+   * Build a task card element bound to its underlying sectionIndex and taskIndex.
+   */
+  function buildTaskCard({
+    selectedGroup,
+    sectionIndex,
+    entry,
+    displayIndex,
+    entries,
+    today,
+    allGroups,
+    dragScopeKey,
+    taskDragCtx,
+  }) {
+    const { task, taskIndex } = entry;
+    const taskKey = `${selectedGroup.id}:${sectionIndex}:${taskIndex}`;
+    const canMoveToOtherGroup = allGroups.length > 1;
+
+    const cardEl = doc.createElement("article");
+    cardEl.className = "task-card";
+    if (task.completed) {
+      cardEl.classList.add("is-completed");
+    }
+    const overdue = isOverdueTask(task, today);
+    if (overdue) {
+      cardEl.classList.add("is-overdue");
+    }
+
+    const mainRowEl = doc.createElement("div");
+    mainRowEl.className = "task-main-row";
+
+    const handleEl = doc.createElement("span");
+    handleEl.className = "drag-handle";
+    handleEl.textContent = "≡";
+    handleEl.title = "ドラッグして並び替え";
+    handleEl.setAttribute("aria-hidden", "true");
+    attachScopedHandleDrag(cardEl, handleEl, dragScopeKey, taskIndex, taskDragCtx);
+
+    const checkboxEl = doc.createElement("input");
+    checkboxEl.type = "checkbox";
+    checkboxEl.className = "task-checkbox";
+    checkboxEl.checked = task.completed;
+    checkboxEl.setAttribute("aria-label", `タスク「${task.title}」を完了切替`);
+    checkboxEl.addEventListener("change", () => {
+      void runSafe(async () => {
+        const result = await store.toggleTask(selectedGroup.id, sectionIndex, taskIndex, today);
+        if (result.split) {
+          showToast?.(`完了しました（次回: ${formatShortMonthDay(result.nextDue)}）`, {
+            durationMs: 5000,
+            actionLabel: "元に戻す",
+            onAction: () => {
+              void runSafe(async () => {
+                const undone = await store.undoTaskChange(
+                  selectedGroup.id,
+                  result.previousMarkdown,
+                  result.afterMarkdown,
+                );
+                if (!undone) {
+                  showToast?.("他の変更があったため元に戻せませんでした", { isError: true });
+                }
+              });
+            },
+          });
+        }
+      });
+    });
+
+    const bodyEl = doc.createElement("div");
+    bodyEl.className = "task-body";
+
+    const titleEl = doc.createElement("span");
+    titleEl.className = "task-title";
+    titleEl.textContent = task.title;
+    bodyEl.appendChild(titleEl);
+
+    if (task.due || task.repeat || task.images.length > 0) {
+      const metaRowEl = doc.createElement("div");
+      metaRowEl.className = "task-meta-row";
+
+      if (task.due) {
+        const dueBadge = doc.createElement("span");
+        dueBadge.className = overdue ? "meta-badge meta-due is-overdue" : "meta-badge meta-due";
+        dueBadge.textContent = overdue ? `期限切れ: ${task.due}` : `期限: ${task.due}`;
+        metaRowEl.appendChild(dueBadge);
+      }
+
+      if (task.repeat) {
+        const repeatBadge = doc.createElement("span");
+        repeatBadge.className = "meta-badge meta-repeat";
+        repeatBadge.textContent = `🔁 ${task.repeat}`;
+        metaRowEl.appendChild(repeatBadge);
+      }
+
+      if (task.images.length > 0) {
+        const imgBadge = doc.createElement("span");
+        imgBadge.className = "meta-badge";
+        imgBadge.textContent = `🖼 ${task.images.length}`;
+        metaRowEl.appendChild(imgBadge);
+      }
+
+      bodyEl.appendChild(metaRowEl);
+    }
+
+    const actionsEl = doc.createElement("div");
+    actionsEl.className = "item-actions";
+
+    const prevEntry = entries[displayIndex - 1];
+    const nextEntry = entries[displayIndex + 1];
+
+    const upBtn = doc.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "mini-btn";
+    upBtn.textContent = "↑";
+    upBtn.title = "上へ移動";
+    upBtn.disabled = !prevEntry;
+    upBtn.addEventListener("click", () => {
+      if (!prevEntry) {
+        return;
+      }
+      void runSafe(() =>
+        store.reorderTask(selectedGroup.id, sectionIndex, taskIndex, prevEntry.taskIndex),
+      );
+    });
+
+    const downBtn = doc.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "mini-btn";
+    downBtn.textContent = "↓";
+    downBtn.title = "下へ移動";
+    downBtn.disabled = !nextEntry;
+    downBtn.addEventListener("click", () => {
+      if (!nextEntry) {
+        return;
+      }
+      void runSafe(() =>
+        store.reorderTask(selectedGroup.id, sectionIndex, taskIndex, nextEntry.taskIndex),
+      );
+    });
+
+    const addSubBtn = doc.createElement("button");
+    addSubBtn.type = "button";
+    addSubBtn.className = "mini-btn";
+    addSubBtn.textContent = "+子";
+    addSubBtn.title = "サブタスクを追加";
+    addSubBtn.addEventListener("click", () => {
+      if (openSubtaskForms.has(taskKey)) {
+        openSubtaskForms.delete(taskKey);
+      } else {
+        openSubtaskForms.add(taskKey);
+      }
+      render(store.getState());
+    });
+
+    const editBtn = doc.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "mini-btn";
+    editBtn.textContent = "✎";
+    editBtn.title = "タスクを編集";
+    editBtn.addEventListener("click", () => {
+      openEditDialog(selectedGroup.id, sectionIndex, taskIndex, task);
+    });
+
+    const moveBtn = doc.createElement("button");
+    moveBtn.type = "button";
+    moveBtn.className = "mini-btn";
+    moveBtn.textContent = "⇄";
+    moveBtn.title = "別グループへ移動";
+    moveBtn.disabled = !canMoveToOtherGroup;
+    moveBtn.addEventListener("click", () => {
+      openMoveDialog(selectedGroup.id, sectionIndex, taskIndex, task, allGroups);
+    });
+
+    const deleteBtn = doc.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "mini-btn danger";
+    deleteBtn.textContent = "×";
+    deleteBtn.title = "タスクを削除";
+    deleteBtn.addEventListener("click", () => {
+      void runSafe(() => store.deleteTask(selectedGroup.id, sectionIndex, taskIndex));
+    });
+
+    actionsEl.append(upBtn, downBtn, addSubBtn, editBtn, moveBtn, deleteBtn);
+    mainRowEl.append(handleEl, checkboxEl, bodyEl, actionsEl);
+    cardEl.appendChild(mainRowEl);
+
+    if (task.subtasks.length > 0 || openSubtaskForms.has(taskKey)) {
+      cardEl.appendChild(buildSubtaskArea(selectedGroup.id, sectionIndex, taskIndex, task));
+    }
+
+    return cardEl;
+  }
+
+  /**
+   * Render all task sections, collapsed future tasks, and archive button state.
    * @param {ReturnType<typeof store.getState>} state
    */
   function render(state) {
@@ -439,6 +726,9 @@ export function initTaskList({ doc, store, onError }) {
 
     if (!selectedGroup || !documentModel) {
       renderWarningsBanner([]);
+      if (archiveBtnEl) {
+        archiveBtnEl.hidden = true;
+      }
       const hintEl = doc.createElement("p");
       hintEl.className = "empty-hint";
       hintEl.textContent = "グループを選択してください。";
@@ -448,23 +738,26 @@ export function initTaskList({ doc, store, onError }) {
 
     renderWarningsBanner(documentModel.warnings);
 
+    let completedCount = 0;
+    for (const section of documentModel.sections) {
+      for (const task of section.tasks) {
+        if (task.completed) {
+          completedCount += 1;
+        }
+      }
+    }
+    if (archiveBtnEl) {
+      archiveBtnEl.hidden = completedCount === 0;
+      archiveBtnEl.textContent = `完了済みを整理 (${completedCount})`;
+    }
+
     const today = getLocalTodayDateString();
     const fragment = doc.createDocumentFragment();
-    let totalRenderedTasks = 0;
-    const canMoveToOtherGroup = state.groups.length > 1;
+    let totalMainAndConflictVisible = 0;
+    /** @type {Array<{ sectionIndex: number, taskIndex: number, task: ReturnType<typeof store.getState>["selectedDocument"]["sections"][0]["tasks"][0] }>} */
+    const futureEntries = [];
 
     documentModel.sections.forEach((section, sectionIndex) => {
-      if (section.type === "conflict") {
-        const conflictHeaderEl = doc.createElement("div");
-        conflictHeaderEl.className = "conflict-section-header";
-        conflictHeaderEl.textContent = section.heading ?? "⚠️ 競合した変更";
-        fragment.appendChild(conflictHeaderEl);
-      }
-
-      const sectionListEl = doc.createElement("div");
-      sectionListEl.className =
-        section.type === "conflict" ? "task-section task-section-conflict" : "task-section";
-
       const taskDragCtx = {
         getDrag: () => activeDrag,
         setDrag: (v) => {
@@ -475,171 +768,139 @@ export function initTaskList({ doc, store, onError }) {
         },
       };
 
+      const visibleEntries = [];
       section.tasks.forEach((task, taskIndex) => {
-        totalRenderedTasks += 1;
-        const taskKey = `${selectedGroup.id}:${sectionIndex}:${taskIndex}`;
-
-        const cardEl = doc.createElement("article");
-        cardEl.className = "task-card";
-        if (task.completed) {
-          cardEl.classList.add("is-completed");
+        if (section.type === "main" && isFutureTask(task, today, state.lookaheadDays)) {
+          futureEntries.push({ sectionIndex, taskIndex, task });
+        } else {
+          visibleEntries.push({ taskIndex, task });
         }
-        const overdue = isOverdueTask(task, today);
-        if (overdue) {
-          cardEl.classList.add("is-overdue");
-        }
-
-        const mainRowEl = doc.createElement("div");
-        mainRowEl.className = "task-main-row";
-
-        const handleEl = doc.createElement("span");
-        handleEl.className = "drag-handle";
-        handleEl.textContent = "≡";
-        handleEl.title = "ドラッグして並び替え";
-        handleEl.setAttribute("aria-hidden", "true");
-        attachScopedHandleDrag(
-          cardEl,
-          handleEl,
-          `task:${selectedGroup.id}:${sectionIndex}`,
-          taskIndex,
-          taskDragCtx,
-        );
-
-        const checkboxEl = doc.createElement("input");
-        checkboxEl.type = "checkbox";
-        checkboxEl.className = "task-checkbox";
-        checkboxEl.checked = task.completed;
-        checkboxEl.setAttribute("aria-label", `タスク「${task.title}」を完了切替`);
-        checkboxEl.addEventListener("change", () => {
-          void runSafe(() => store.toggleTask(selectedGroup.id, sectionIndex, taskIndex));
-        });
-
-        const bodyEl = doc.createElement("div");
-        bodyEl.className = "task-body";
-
-        const titleEl = doc.createElement("span");
-        titleEl.className = "task-title";
-        titleEl.textContent = task.title;
-        bodyEl.appendChild(titleEl);
-
-        if (task.due || task.repeat || task.images.length > 0) {
-          const metaRowEl = doc.createElement("div");
-          metaRowEl.className = "task-meta-row";
-
-          if (task.due) {
-            const dueBadge = doc.createElement("span");
-            dueBadge.className = overdue ? "meta-badge meta-due is-overdue" : "meta-badge meta-due";
-            dueBadge.textContent = overdue ? `期限切れ: ${task.due}` : `期限: ${task.due}`;
-            metaRowEl.appendChild(dueBadge);
-          }
-
-          if (task.repeat) {
-            const repeatBadge = doc.createElement("span");
-            repeatBadge.className = "meta-badge meta-repeat";
-            repeatBadge.textContent = `🔁 ${task.repeat}`;
-            metaRowEl.appendChild(repeatBadge);
-          }
-
-          if (task.images.length > 0) {
-            const imgBadge = doc.createElement("span");
-            imgBadge.className = "meta-badge";
-            imgBadge.textContent = `🖼 ${task.images.length}`;
-            metaRowEl.appendChild(imgBadge);
-          }
-
-          bodyEl.appendChild(metaRowEl);
-        }
-
-        const actionsEl = doc.createElement("div");
-        actionsEl.className = "item-actions";
-
-        const upBtn = doc.createElement("button");
-        upBtn.type = "button";
-        upBtn.className = "mini-btn";
-        upBtn.textContent = "↑";
-        upBtn.title = "上へ移動";
-        upBtn.disabled = taskIndex === 0;
-        upBtn.addEventListener("click", () => {
-          void runSafe(() =>
-            store.reorderTask(selectedGroup.id, sectionIndex, taskIndex, taskIndex - 1),
-          );
-        });
-
-        const downBtn = doc.createElement("button");
-        downBtn.type = "button";
-        downBtn.className = "mini-btn";
-        downBtn.textContent = "↓";
-        downBtn.title = "下へ移動";
-        downBtn.disabled = taskIndex === section.tasks.length - 1;
-        downBtn.addEventListener("click", () => {
-          void runSafe(() =>
-            store.reorderTask(selectedGroup.id, sectionIndex, taskIndex, taskIndex + 1),
-          );
-        });
-
-        const addSubBtn = doc.createElement("button");
-        addSubBtn.type = "button";
-        addSubBtn.className = "mini-btn";
-        addSubBtn.textContent = "+子";
-        addSubBtn.title = "サブタスクを追加";
-        addSubBtn.addEventListener("click", () => {
-          if (openSubtaskForms.has(taskKey)) {
-            openSubtaskForms.delete(taskKey);
-          } else {
-            openSubtaskForms.add(taskKey);
-          }
-          render(store.getState());
-        });
-
-        const editBtn = doc.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "mini-btn";
-        editBtn.textContent = "✎";
-        editBtn.title = "タスクを編集";
-        editBtn.addEventListener("click", () => {
-          openEditDialog(selectedGroup.id, sectionIndex, taskIndex, task);
-        });
-
-        const moveBtn = doc.createElement("button");
-        moveBtn.type = "button";
-        moveBtn.className = "mini-btn";
-        moveBtn.textContent = "⇄";
-        moveBtn.title = "別グループへ移動";
-        moveBtn.disabled = !canMoveToOtherGroup;
-        moveBtn.addEventListener("click", () => {
-          openMoveDialog(selectedGroup.id, sectionIndex, taskIndex, task, state.groups);
-        });
-
-        const deleteBtn = doc.createElement("button");
-        deleteBtn.type = "button";
-        deleteBtn.className = "mini-btn danger";
-        deleteBtn.textContent = "×";
-        deleteBtn.title = "タスクを削除";
-        deleteBtn.addEventListener("click", () => {
-          void runSafe(() => store.deleteTask(selectedGroup.id, sectionIndex, taskIndex));
-        });
-
-        actionsEl.append(upBtn, downBtn, addSubBtn, editBtn, moveBtn, deleteBtn);
-        mainRowEl.append(handleEl, checkboxEl, bodyEl, actionsEl);
-        cardEl.appendChild(mainRowEl);
-
-        if (task.subtasks.length > 0 || openSubtaskForms.has(taskKey)) {
-          cardEl.appendChild(buildSubtaskArea(selectedGroup.id, sectionIndex, taskIndex, task));
-        }
-
-        sectionListEl.appendChild(cardEl);
       });
 
-      if (section.tasks.length > 0 || section.type === "conflict") {
+      if (section.type === "conflict") {
+        const conflictHeaderEl = doc.createElement("div");
+        conflictHeaderEl.className = "conflict-section-header";
+        conflictHeaderEl.textContent = section.heading ?? "⚠️ 競合した変更";
+        fragment.appendChild(conflictHeaderEl);
+      }
+
+      if (visibleEntries.length > 0 || section.type === "conflict") {
+        const sectionListEl = doc.createElement("div");
+        sectionListEl.className =
+          section.type === "conflict" ? "task-section task-section-conflict" : "task-section";
+
+        visibleEntries.forEach((entry, displayIndex) => {
+          totalMainAndConflictVisible += 1;
+          sectionListEl.appendChild(
+            buildTaskCard({
+              selectedGroup,
+              sectionIndex,
+              entry,
+              displayIndex,
+              entries: visibleEntries,
+              today,
+              allGroups: state.groups,
+              dragScopeKey: `task:${selectedGroup.id}:${sectionIndex}:active`,
+              taskDragCtx,
+            }),
+          );
+        });
+
         fragment.appendChild(sectionListEl);
       }
     });
 
-    if (totalRenderedTasks === 0) {
+    if (totalMainAndConflictVisible === 0 && futureEntries.length === 0) {
       const emptyEl = doc.createElement("p");
       emptyEl.className = "empty-hint";
       emptyEl.textContent = "タスクはまだありません。上の入力欄から追加してください。";
       fragment.appendChild(emptyEl);
+    } else if (totalMainAndConflictVisible === 0 && futureEntries.length > 0) {
+      const emptyEl = doc.createElement("p");
+      emptyEl.className = "empty-hint";
+      emptyEl.textContent = "現在表示対象のタスクはありません（今後の予定は下に折りたたまれています）。";
+      fragment.appendChild(emptyEl);
+    }
+
+    if (futureEntries.length > 0) {
+      const detailsEl = doc.createElement("details");
+      detailsEl.className = "future-details";
+      detailsEl.open = openFutureGroups.has(selectedGroup.id);
+      detailsEl.addEventListener("toggle", () => {
+        if (detailsEl.open) {
+          openFutureGroups.add(selectedGroup.id);
+        } else {
+          openFutureGroups.delete(selectedGroup.id);
+        }
+      });
+
+      const summaryEl = doc.createElement("summary");
+      summaryEl.className = "future-summary";
+      summaryEl.textContent = `今後の予定（${futureEntries.length}件）`;
+      detailsEl.appendChild(summaryEl);
+
+      const futureBodyEl = doc.createElement("div");
+      futureBodyEl.className = "future-details-body";
+
+      const mainSectionIndex = futureEntries[0].sectionIndex;
+      const futureDragCtx = {
+        getDrag: () => activeDrag,
+        setDrag: (v) => {
+          activeDrag = v;
+        },
+        onReorder: (from, to) => {
+          void runSafe(() => store.reorderTask(selectedGroup.id, mainSectionIndex, from, to));
+        },
+      };
+
+      futureEntries.forEach((entry, displayIndex) => {
+        futureBodyEl.appendChild(
+          buildTaskCard({
+            selectedGroup,
+            sectionIndex: entry.sectionIndex,
+            entry,
+            displayIndex,
+            entries: futureEntries,
+            today,
+            allGroups: state.groups,
+            dragScopeKey: `task:${selectedGroup.id}:${mainSectionIndex}:future`,
+            taskDragCtx: futureDragCtx,
+          }),
+        );
+      });
+
+      detailsEl.appendChild(futureBodyEl);
+      fragment.appendChild(detailsEl);
+    }
+
+    // Show lookahead days control whenever tasks exist so users can adjust surfacing lead time.
+    if (totalMainAndConflictVisible > 0 || futureEntries.length > 0) {
+      const controlsEl = doc.createElement("div");
+      controlsEl.className = "future-controls";
+
+      const labelEl = doc.createElement("label");
+      labelEl.setAttribute("for", "lookahead-days-select");
+      labelEl.textContent = "未来タスクの事前表示:";
+
+      const selectEl = doc.createElement("select");
+      selectEl.id = "lookahead-days-select";
+      selectEl.className = "text-input lookahead-select";
+      for (const opt of LOOKAHEAD_OPTIONS) {
+        const optionEl = doc.createElement("option");
+        optionEl.value = String(opt.value);
+        optionEl.textContent = opt.label;
+        optionEl.selected = state.lookaheadDays === opt.value;
+        selectEl.appendChild(optionEl);
+      }
+      selectEl.addEventListener("change", () => {
+        const days = Number.parseInt(selectEl.value, 10);
+        if (Number.isInteger(days) && days >= 0) {
+          void runSafe(() => store.setLookaheadDays(days));
+        }
+      });
+
+      controlsEl.append(labelEl, selectEl);
+      fragment.appendChild(controlsEl);
     }
 
     taskListRegionEl.replaceChildren(fragment);

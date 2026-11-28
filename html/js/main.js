@@ -5,7 +5,7 @@ import { createTodoStore } from "./storage/todoStore.js";
 import { initGroupSidebar } from "./ui/groupSidebar.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.4.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -42,10 +42,10 @@ export function initMobileNavigation(doc) {
 }
 
 /**
- * Display a temporary toast notification without using innerHTML.
+ * Display a temporary toast notification with an optional action button (e.g. Undo).
  * @param {Document} doc
  * @param {string} message
- * @param {{ isError?: boolean, durationMs?: number }} [options={}]
+ * @param {{ isError?: boolean, durationMs?: number, actionLabel?: string, onAction?: () => void }} [options={}]
  */
 export function showToast(doc, message, options = {}) {
   const regionEl = doc.getElementById("toast-region");
@@ -54,13 +54,37 @@ export function showToast(doc, message, options = {}) {
   }
   const itemEl = doc.createElement("div");
   itemEl.className = options.isError ? "toast-item is-error" : "toast-item";
-  itemEl.textContent = message;
-  regionEl.appendChild(itemEl);
+
+  const textEl = doc.createElement("span");
+  textEl.textContent = message;
+  itemEl.appendChild(textEl);
 
   const durationMs = options.durationMs ?? 4000;
-  setTimeout(() => {
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) {
+      return;
+    }
+    dismissed = true;
     itemEl.remove();
-  }, durationMs);
+  };
+
+  const timerId = setTimeout(dismiss, durationMs);
+
+  if (options.actionLabel && options.onAction) {
+    const actionBtn = doc.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "toast-action-btn";
+    actionBtn.textContent = options.actionLabel;
+    actionBtn.addEventListener("click", () => {
+      clearTimeout(timerId);
+      dismiss();
+      options.onAction();
+    });
+    itemEl.appendChild(actionBtn);
+  }
+
+  regionEl.appendChild(itemEl);
 }
 
 /**
@@ -125,6 +149,7 @@ export async function bootApp() {
     const taskList = initTaskList({
       doc: document,
       store,
+      showToast: (message, options) => showToast(document, message, options),
       onError: handleError,
     });
 
