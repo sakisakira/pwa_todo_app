@@ -1,7 +1,7 @@
 # 全体フェーズ分割計画（ロードマップ）
 
 - 作成日時: 2026-11-28 10:44
-- 最終更新日時: 2026-11-28 11:02（静的配信ファイルを `html/` 配下へ集約する設計変更を反映）
+- 最終更新日時: 2026-11-28 11:42（グループIDの通し番号を4桁スタートへ変更）
 - 対象仕様書: `docs/spec_v_2_3.md`（v2.3）
 - 方針:
   - 素の JavaScript（ES Modules）＋ HTML / CSS を基本とし、外部 CDN は使用しない。
@@ -70,7 +70,7 @@
   - 疎結合なストレージクライアントインターフェースと GitHub REST API 実装（リポジトリ確認、Git Trees API、Contents API 読み書き）
   - 設定画面 UI（Owner / Repo / Branch / Fine-grained PAT / PAT 有効期限日の `localStorage` 保存・手動入力）
   - PAT 有効期限 7 日前からの更新予告バナー、`401 Unauthorized` 時の案内表示
-  - 初回接続時の空リポジトリ／`groups.json` 不在検知 → 確認ダイアログ → 初期ファイル直列生成（`tasks/001_inbox.md` → `groups.json`）
+  - 初回接続時の空リポジトリ／`groups.json` 不在検知 → 確認ダイアログ → 初期ファイル直列生成（`tasks/0001_inbox.md` → `groups.json`）
 - **仕様書対応**: 2, 6.2, 6.5
 - **完了条件**: テスト用 Private リポジトリに対して接続・初期セットアップ・PAT 期限予告が動作すること。
 
