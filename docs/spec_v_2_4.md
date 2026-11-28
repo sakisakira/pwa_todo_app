@@ -215,6 +215,14 @@ GitHub Contents API への並列書き込みによるブランチHEAD競合（`4
        4. **アーカイブの反映**：`archiveQueue` に溜まった完了タスクを、対応する `archive/{id}_{year}.md` の最新内容を取得したうえで末尾へ追記Pushし、完了したキューを削除。
   4. **キャッシュGCとメタデータ更新**：
      - 上記1〜3がエラーなく完了したら、6.1節のローカル画像キャッシュGCを実行し、`lastSyncedAt` を更新する（Pushを行った場合は次回チェック用に最新 `ETag` を再取得またはクリアする）。
+- **コミットメッセージ規約（Contents API `message`）**：
+  - GitHub 画面や `git log` から対象グループを判別しやすいよう、英語プレフィックス＋ファイルパス＋グループ表示名併記の定型形式を使用する：
+    - 初期セットアップ：`init: create tasks/0001_inbox.md (インボックス)` / `init: create groups.json`
+    - タスク更新・作成：`sync: update tasks/{id}.md ({グループ名})` / `sync: create tasks/{id}.md ({グループ名})`
+    - グループ目録更新：`sync: update groups.json`
+    - 画像アップロード：`asset: upload assets/{filename}`
+    - アーカイブ追記：`archive: append {N} task(s) to archive/{id}_{year}.md ({グループ名})`
+    - 競合マージ反映：`conflict: merge tasks/{id}.md ({グループ名})`
 
 ### 6.4 同期トリガー・省エネポーリング・ステータス表示
 
@@ -323,3 +331,4 @@ GitHub Contents API への並列書き込みによるブランチHEAD競合（`4
   - グループ ID の通し番号を 3 桁から 4 桁スタート（例：`0001_inbox.md`）へ変更（`docs/review_histories/review_02_group_id_4digits.md`）。
   - Markdown 手編集時の構文外非空行および不正行末メタデータの扱い（厳格サブセット維持・本文保持・パース警告の画面通知）を 4 節へ追記（`docs/review_histories/review_04_markdown_parse_warnings.md`）。
   - スマホ画面でのグループ一覧／グループ内 2 画面フルスクリーン切替、およびグループ作成モーダルのファイル名・ID リアルタイムプレビュー表示を 3 節・5.1 節へ追記（`docs/review_histories/review_05_mobile_view_and_group_ux.md`）。
+  - GitHub Contents API 書き込み時のコミットメッセージ規約（英語プレフィックス＋ファイルパス＋グループ表示名併記）を 6.3 節へ追記（`docs/review_histories/review_06_commit_message_format.md`）。
