@@ -1,0 +1,18 @@
+{
+  "name": "Local-First ToDo App",
+  "short_name": "ToDo",
+  "description": "Local-First Markdown ToDo app synced with GitHub",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

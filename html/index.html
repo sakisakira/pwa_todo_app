@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' blob: data:; media-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self';"
+  >
+  <meta name="theme-color" content="#2563eb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>ToDo App</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="stylesheet" href="./css/reset.css">
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="header-left">
+        <button
+          id="menu-toggle-btn"
+          class="icon-btn mobile-only"
+          type="button"
+          aria-label="グループ一覧を開く"
+          aria-controls="group-sidebar"
+          aria-expanded="false"
+        >☰</button>
+        <h1 class="app-title">ToDo</h1>
+      </div>
+      <div class="header-right">
+        <button
+          id="sync-status-badge"
+          class="status-badge status-offline"
+          type="button"
+          aria-live="polite"
+        >⚫ 未設定</button>
+        <button
+          id="sync-reload-btn"
+          class="icon-btn"
+          type="button"
+          aria-label="手動同期"
+          disabled
+        >↻</button>
+        <button
+          id="settings-btn"
+          class="icon-btn"
+          type="button"
+          aria-label="設定"
+          disabled
+        >⚙</button>
+      </div>
+    </header>
+
+    <div id="alert-banner-region" class="banner-region" hidden aria-live="polite"></div>
+
+    <div class="app-body">
+      <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+      <aside id="group-sidebar" class="sidebar" aria-label="タスクグループ">
+        <div class="sidebar-header">
+          <span class="sidebar-heading">グループ</span>
+          <button
+            id="add-group-btn"
+            class="text-btn"
+            type="button"
+            disabled
+          >+ 追加</button>
+        </div>
+        <nav id="group-list" class="group-list" aria-label="グループ一覧">
+          <p class="empty-hint">グループ機能は Phase 3 で実装されます。</p>
+        </nav>
+      </aside>
+
+      <main class="main-content">
+        <section class="group-header">
+          <h2 id="current-group-name" class="group-name">インボックス</h2>
+          <span id="current-group-id" class="group-id-badge">ID: ---</span>
+        </section>
+
+        <section id="task-list-region" class="task-list-region" aria-label="タスク一覧">
+          <p class="empty-hint">アプリ基盤のセットアップが完了しました。</p>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
