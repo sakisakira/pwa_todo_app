@@ -14,6 +14,7 @@ import {
   serializeTaskDocument,
 } from "../domain/markdown.js";
 import {
+  formatLocalDate,
   isValidDateString,
   isValidRepeatRule,
   splitRecurringTaskOnComplete,
@@ -21,18 +22,6 @@ import {
 
 const META_KEY_MANIFEST = "manifest";
 const META_KEY_UI_STATE = "uiState";
-
-/**
- * Format the device's local calendar date as YYYY-MM-DD.
- * @param {Date} [date=new Date()]
- * @returns {string}
- */
-function formatLocalToday(date = new Date()) {
-  const y = String(date.getFullYear()).padStart(4, "0");
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
 
 /**
  * Reorder an item within an array and return a new array.
@@ -74,10 +63,11 @@ function ensureMainSection(doc) {
 /**
  * Create the local ToDo application store backed by an injected storage adapter.
  * @param {ReturnType<import("./db.js").createMemoryStorageAdapter>} storage
- * @param {{ now?: () => string }} [options={}]
+ * @param {{ now?: () => string, onLocalMutation?: () => void }} [options={}]
  */
 export function createTodoStore(storage, options = {}) {
   const now = options.now ?? (() => new Date().toISOString());
+  let localMutationHook = options.onLocalMutation ?? null;
 
   /** @type {Array<{ id: string, name: string, file: string, order: number, markdown: string, sha: string | null, dirty: boolean, isNew: boolean, renamed: boolean, updatedAt: string }>} */
   let groups = [];
@@ -132,6 +122,9 @@ export function createTodoStore(storage, options = {}) {
   function getState() {
     const selectedGroup = getSelectedGroup();
     const selectedDocument = selectedGroup ? parseTaskDocument(selectedGroup.markdown) : null;
+    const hasConflict = groups.some((group) =>
+      parseTaskDocument(group.markdown).sections.some((section) => section.type === "conflict"),
+    );
     return {
       groups: groups.map((group) => ({ ...group })),
       selectedGroupId: selectedGroup ? selectedGroup.id : null,
@@ -144,14 +137,22 @@ export function createTodoStore(storage, options = {}) {
       lookaheadDays,
       pendingArchiveCount,
       pendingAssetCount,
+      hasConflict,
       dirtyCount: getDirtyCount(),
     };
   }
 
-  function emit() {
+  /**
+   * Notify UI listeners and optionally trigger debounced auto-sync for user edits.
+   * @param {{ localMutation?: boolean }} [meta={}]
+   */
+  function emit(meta = {}) {
     const snapshot = getState();
     for (const listener of listeners) {
       listener(snapshot);
+    }
+    if (meta.localMutation) {
+      localMutationHook?.();
     }
   }
 
@@ -189,11 +190,67 @@ export function createTodoStore(storage, options = {}) {
     group.updatedAt = now();
 
     await storage.putGroup(group);
-    emit();
+    emit({ localMutation: true });
   }
 
   return {
     getState,
+
+    /**
+     * Register or replace the callback invoked only on user-initiated local data mutations.
+     * @param {(() => void) | null} callback
+     */
+    setLocalMutationHook(callback) {
+      localMutationHook = callback;
+    },
+
+    /**
+     * Reload in-memory state from IndexedDB after sync without triggering a localMutation event.
+     */
+    async reloadFromStorage() {
+      const storedGroups = await storage.getAllGroups();
+      const storedManifest = await storage.getMeta(META_KEY_MANIFEST);
+      const storedArchiveQueue = await storage.getAllArchiveQueue();
+
+      if (storedGroups.length > 0) {
+        groups = storedGroups;
+      }
+      if (storedManifest) {
+        manifestMeta = {
+          nextId: storedManifest.nextId,
+          sha: storedManifest.sha ?? null,
+          dirty: Boolean(storedManifest.dirty),
+          deletedGroupIds: Array.isArray(storedManifest.deletedGroupIds)
+            ? [...storedManifest.deletedGroupIds]
+            : [],
+        };
+      }
+      pendingArchiveCount = storedArchiveQueue.length;
+      await refreshPendingAssetCount();
+
+      if (!selectedGroupId || !groups.some((group) => group.id === selectedGroupId)) {
+        selectedGroupId = groups[0]?.id ?? null;
+        await persistUiState();
+      }
+
+      emit({ localMutation: false });
+      return getState();
+    },
+
+    /**
+     * Cache a remotely fetched image Blob in IndexedDB as already uploaded.
+     * @param {string} filename
+     * @param {Blob} blob
+     */
+    async cacheRemoteAsset(filename, blob) {
+      await storage.putAsset({
+        filename,
+        blob,
+        uploaded: true,
+        size: blob?.size ?? 0,
+        createdAt: now(),
+      });
+    },
 
     /**
      * Subscribe to store state changes. Returns an unsubscribe callback.
@@ -346,7 +403,7 @@ export function createTodoStore(storage, options = {}) {
       await storage.putGroup(record);
       await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
       await persistUiState();
-      emit();
+      emit({ localMutation: true });
       return { ...record };
     },
 
@@ -378,7 +435,7 @@ export function createTodoStore(storage, options = {}) {
 
       await storage.putGroup(group);
       await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
-      emit();
+      emit({ localMutation: true });
     },
 
     /**
@@ -399,7 +456,7 @@ export function createTodoStore(storage, options = {}) {
 
       await storage.putGroups(groups);
       await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
-      emit();
+      emit({ localMutation: true });
     },
 
     /**
@@ -428,7 +485,7 @@ export function createTodoStore(storage, options = {}) {
       await storage.putGroups(groups);
       await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
       await persistUiState();
-      emit();
+      emit({ localMutation: true });
     },
 
     /**
@@ -513,7 +570,7 @@ export function createTodoStore(storage, options = {}) {
 
       if (!task.completed && isValidRepeatRule(task.repeat)) {
         const effectiveDate =
-          completedDate && isValidDateString(completedDate) ? completedDate : formatLocalToday();
+          completedDate && isValidDateString(completedDate) ? completedDate : formatLocalDate();
         const { completedTask, nextTask } = splitRecurringTaskOnComplete(task, effectiveDate);
         if (nextTask) {
           section.tasks.splice(taskIndex, 1, completedTask, nextTask);
@@ -522,7 +579,7 @@ export function createTodoStore(storage, options = {}) {
           group.dirty = true;
           group.updatedAt = now();
           await storage.putGroup(group);
-          emit();
+          emit({ localMutation: true });
 
           return {
             split: true,
@@ -538,7 +595,7 @@ export function createTodoStore(storage, options = {}) {
       group.dirty = true;
       group.updatedAt = now();
       await storage.putGroup(group);
-      emit();
+      emit({ localMutation: true });
       return { split: false };
     },
 
@@ -559,7 +616,7 @@ export function createTodoStore(storage, options = {}) {
       group.dirty = true;
       group.updatedAt = now();
       await storage.putGroup(group);
-      emit();
+      emit({ localMutation: true });
       return true;
     },
 
@@ -646,7 +703,7 @@ export function createTodoStore(storage, options = {}) {
       targetGroup.updatedAt = timestamp;
 
       await storage.putGroups([sourceGroup, targetGroup]);
-      emit();
+      emit({ localMutation: true });
     },
 
     /**
@@ -700,7 +757,7 @@ export function createTodoStore(storage, options = {}) {
       pendingArchiveCount += 1;
 
       await storage.putGroup(group);
-      emit();
+      emit({ localMutation: true });
 
       return {
         archivedCount: completedTasks.length,
@@ -732,7 +789,7 @@ export function createTodoStore(storage, options = {}) {
       const datePrefixMatch = /^(\d{4})(\d{2})(\d{2})_/.exec(filename);
       const retryDate = datePrefixMatch
         ? `${datePrefixMatch[1]}-${datePrefixMatch[2]}-${datePrefixMatch[3]}`
-        : formatLocalToday();
+        : formatLocalDate();
 
       const maxRetries = 10;
       for (let attempt = 0; attempt < maxRetries; attempt += 1) {
@@ -767,7 +824,7 @@ export function createTodoStore(storage, options = {}) {
 
       await storage.putGroup(group);
       await refreshPendingAssetCount();
-      emit();
+      emit({ localMutation: true });
 
       return { filename };
     },
@@ -817,7 +874,7 @@ export function createTodoStore(storage, options = {}) {
       }
 
       await refreshPendingAssetCount();
-      emit();
+      emit({ localMutation: true });
     },
 
     /**

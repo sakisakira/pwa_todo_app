@@ -70,6 +70,31 @@ export function formatDateParts(parts) {
 }
 
 /**
+ * Format a Date instance into local "YYYY-MM-DD".
+ * @param {Date} [date=new Date()]
+ * @returns {string}
+ */
+export function formatLocalDate(date = new Date()) {
+  return formatDateParts({
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+  });
+}
+
+/**
+ * Format a Date instance into local "YYYY-MM-DD HH:mm".
+ * @param {Date} [date=new Date()]
+ * @returns {string}
+ */
+export function formatLocalDateTime(date = new Date()) {
+  const datePart = formatLocalDate(date);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${datePart} ${hh}:${mm}`;
+}
+
+/**
  * Validate whether a string represents a real YYYY-MM-DD calendar date.
  * @param {unknown} dateStr
  * @returns {boolean}

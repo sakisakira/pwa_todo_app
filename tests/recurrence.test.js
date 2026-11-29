@@ -8,12 +8,20 @@ import {
   addMonthsClamped,
   addYearsClamped,
   calculateNextDueDate,
+  formatLocalDate,
+  formatLocalDateTime,
   isFutureTask,
   isOverdueTask,
   isValidDateString,
   isValidRepeatRule,
   splitRecurringTaskOnComplete,
 } from "../html/js/domain/recurrence.js";
+
+test("formatLocalDate and formatLocalDateTime zero-pad local Date fields consistently", () => {
+  const sample = new Date(2026, 0, 5, 9, 7); // 2026-01-05 09:07 local time
+  assert.equal(formatLocalDate(sample), "2026-01-05");
+  assert.equal(formatLocalDateTime(sample), "2026-01-05 09:07");
+});
 
 test("isValidDateString validates leap years and rejects nonexistent calendar dates", () => {
   assert.equal(isValidDateString("2024-02-29"), true);

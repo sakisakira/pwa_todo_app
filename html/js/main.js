@@ -1,14 +1,17 @@
-// Application entry point connecting IndexedDB storage, settings, todoStore, and UI components.
+// Application entry point connecting IndexedDB storage, settings, sync engine/scheduler, and UI.
 
+import { formatLocalDate } from "./domain/recurrence.js";
 import { createIndexedDbAdapter } from "./storage/db.js";
 import { createBlobUrlManager } from "./storage/imagePipeline.js";
 import { getPatExpiryNotice, loadGitHubSettings } from "./storage/settings.js";
 import { createTodoStore } from "./storage/todoStore.js";
+import { createSyncEngine } from "./sync/syncEngine.js";
+import { createSyncScheduler } from "./sync/syncScheduler.js";
 import { initGroupSidebar } from "./ui/groupSidebar.js";
 import { initSettingsModal } from "./ui/settingsModal.js";
-import { getLocalTodayDateString, initTaskList } from "./ui/taskList.js";
+import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.6.0";
+export const APP_VERSION = "0.7.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -137,22 +140,40 @@ function createBannerManager(doc) {
 }
 
 /**
- * Update the header status badge for local-only mode (before Phase 7 sync integration).
- * @param {Document} doc
- * @param {number} dirtyCount
- * @param {boolean} hasAuthError
+ * Format an ISO timestamp in local readable form for status badge feedback.
+ * @param {string | null} isoStr
+ * @returns {string}
  */
-function updateLocalStatusBadge(doc, dirtyCount, hasAuthError) {
-  const badgeEl = doc.getElementById("sync-status-badge");
-  if (!badgeEl) {
-    return;
+function formatSyncTime(isoStr) {
+  if (!isoStr) {
+    return "未同期";
   }
-  if (hasAuthError) {
-    badgeEl.textContent = "🔴 要対応";
-  } else if (dirtyCount > 0) {
-    badgeEl.textContent = `🟡 未同期 (${dirtyCount})`;
-  } else {
-    badgeEl.textContent = "⚫ オフライン";
+  const date = new Date(isoStr);
+  if (Number.isNaN(date.getTime())) {
+    return isoStr;
+  }
+  return date.toLocaleString("ja-JP");
+}
+
+/**
+ * Update the 5-state sync status badge and manual reload button visuals.
+ * @param {Document} doc
+ * @param {ReturnType<ReturnType<typeof createSyncEngine>["getStatus"]>} status
+ */
+function updateSyncHeaderControls(doc, status) {
+  const badgeEl = doc.getElementById("sync-status-badge");
+  const reloadBtnEl = /** @type {HTMLButtonElement | null} */ (
+    doc.getElementById("sync-reload-btn")
+  );
+
+  if (badgeEl) {
+    badgeEl.textContent = status.label;
+    badgeEl.className = `status-badge status-${status.state}`;
+  }
+
+  if (reloadBtnEl) {
+    reloadBtnEl.disabled = !status.isConfigured || status.isSyncing;
+    reloadBtnEl.classList.toggle("is-spinning", status.isSyncing);
   }
 }
 
@@ -193,10 +214,42 @@ export async function bootApp() {
     const store = createTodoStore(storageAdapter);
     const blobUrlManager = createBlobUrlManager();
     const bannerManager = createBannerManager(document);
-    let hasAuthError = false;
+
+    let settingsModal = { open() {} };
+
+    const syncEngine = createSyncEngine({
+      storage: storageAdapter,
+      store,
+      getSettings: () => loadGitHubSettings(),
+      onStatusChange: (status) => {
+        updateSyncHeaderControls(document, status);
+
+        if (status.lastError?.kind === "unauthorized") {
+          bannerManager.set("sync-error", { level: "error", text: `🔴 ${status.lastError.message}` });
+        } else if (status.lastError?.kind === "groups_json_invalid") {
+          bannerManager.set("sync-error", { level: "error", text: `🔴 ${status.lastError.message}` });
+        } else {
+          bannerManager.set("sync-error", null);
+        }
+
+        if (status.hasConflict) {
+          bannerManager.set("conflict-notice", {
+            level: "error",
+            text: "⚠️ コンフリクトが発生したグループがあります。内容を確認・整理してください。",
+          });
+        } else {
+          bannerManager.set("conflict-notice", null);
+        }
+      },
+    });
+
+    const syncScheduler = createSyncScheduler({ syncEngine });
+    store.setLocalMutationHook(() => {
+      syncScheduler.scheduleDebouncedPush();
+    });
 
     const refreshPatExpiryBanner = (settings) => {
-      const notice = getPatExpiryNotice(settings.patExpiresAt, getLocalTodayDateString());
+      const notice = getPatExpiryNotice(settings.patExpiresAt, formatLocalDate());
       if (notice) {
         bannerManager.set("pat-expiry", {
           level: notice.level,
@@ -217,6 +270,7 @@ export async function bootApp() {
       doc: document,
       store,
       blobUrlManager,
+      fetchRemoteAsset: (filename) => syncEngine.fetchRemoteAsset(filename),
       onParseWarningsChange: (warningText) => {
         bannerManager.set(
           "markdown-warnings",
@@ -227,24 +281,73 @@ export async function bootApp() {
       onError: handleError,
     });
 
-    initSettingsModal({
+    settingsModal = initSettingsModal({
       doc: document,
       store,
       onSettingsChange: (settings) => {
         refreshPatExpiryBanner(settings);
+        syncEngine.notifyStatusChanged();
+      },
+      onConnectionReady: () => {
+        void syncEngine.clearError().then(() => syncEngine.syncNow("manual"));
       },
       onAuthError: (message) => {
-        hasAuthError = Boolean(message);
-        bannerManager.set("auth-error", message ? { level: "error", text: `🔴 ${message}` } : null);
-        updateLocalStatusBadge(document, store.getState().dirtyCount, hasAuthError);
+        bannerManager.set("sync-error", message ? { level: "error", text: `🔴 ${message}` } : null);
+        syncEngine.notifyStatusChanged();
       },
       showToast: (message, options) => showToast(document, message, options),
     });
+
+    const reloadBtnEl = document.getElementById("sync-reload-btn");
+    if (reloadBtnEl) {
+      reloadBtnEl.addEventListener("click", () => {
+        void syncEngine.syncNow("manual");
+      });
+    }
+
+    const statusBadgeEl = document.getElementById("sync-status-badge");
+    if (statusBadgeEl) {
+      statusBadgeEl.addEventListener("click", () => {
+        const status = syncEngine.getStatus();
+        if (!status.isConfigured) {
+          settingsModal.open();
+          return;
+        }
+        if (status.state === "attention") {
+          if (status.lastError?.kind === "unauthorized") {
+            settingsModal.open();
+          } else if (status.lastError) {
+            showToast(document, status.lastError.message, { isError: true, durationMs: 5000 });
+          } else if (status.hasConflict) {
+            showToast(document, "コンフリクトが発生したグループを確認してください", {
+              isError: true,
+            });
+          }
+          return;
+        }
+        if (status.state === "dirty") {
+          void syncEngine.syncNow("manual");
+          return;
+        }
+        if (status.state === "synced") {
+          showToast(document, `最終同期: ${formatSyncTime(status.lastSyncedAt)}`, {
+            durationMs: 3000,
+          });
+          return;
+        }
+        if (status.state === "offline") {
+          showToast(document, "現在オフラインです。オンライン復帰時に自動同期されます。", {
+            durationMs: 3500,
+          });
+        }
+      });
+    }
 
     refreshPatExpiryBanner(loadGitHubSettings());
 
     if (typeof window !== "undefined") {
       window.addEventListener("pagehide", () => {
+        syncScheduler.stop();
         blobUrlManager.revokeAll();
       });
     }
@@ -252,10 +355,14 @@ export async function bootApp() {
     store.subscribe((state) => {
       groupSidebar.render(state);
       taskList.render(state);
-      updateLocalStatusBadge(document, state.dirtyCount, hasAuthError);
+      syncEngine.notifyStatusChanged();
     });
 
+    // Render immediately from IndexedDB, then start background synchronization (spec 6.4).
     await store.init();
+    await syncEngine.init();
+    syncScheduler.start();
+    void syncEngine.syncNow("startup");
   } catch (error) {
     handleError(error);
   }

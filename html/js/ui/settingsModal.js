@@ -16,11 +16,19 @@ import { createGitHubStorageClient, RemoteStorageError } from "../sync/githubCli
  *   doc: Document,
  *   store: ReturnType<import("../storage/todoStore.js").createTodoStore>,
  *   onSettingsChange?: (settings: ReturnType<typeof loadGitHubSettings>) => void,
+ *   onConnectionReady?: () => void,
  *   onAuthError?: (message: string | null) => void,
  *   showToast?: (message: string, options?: { isError?: boolean, durationMs?: number }) => void
  * }} params
  */
-export function initSettingsModal({ doc, store, onSettingsChange, onAuthError, showToast }) {
+export function initSettingsModal({
+  doc,
+  store,
+  onSettingsChange,
+  onConnectionReady,
+  onAuthError,
+  showToast,
+}) {
   const openBtnEl = /** @type {HTMLButtonElement | null} */ (doc.getElementById("settings-btn"));
   const dialogEl = /** @type {HTMLDialogElement | null} */ (doc.getElementById("settings-dialog"));
   const formEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("settings-form"));
@@ -163,6 +171,7 @@ export function initSettingsModal({ doc, store, onSettingsChange, onAuthError, s
           bootstrapDialogEl.close();
           dialogEl.close();
           onAuthError?.(null);
+          onConnectionReady?.();
           showToast?.(
             `リポジトリ ${client.config.owner}/${client.config.repo} を初期化しました`,
             { durationMs: 4000 },
@@ -223,7 +232,8 @@ export function initSettingsModal({ doc, store, onSettingsChange, onAuthError, s
             `接続成功: ${saved.owner}/${saved.repo}（${saved.branch}）の ToDo データを確認しました。`,
             "success",
           );
-          showToast?.("GitHub 設定を保存し、接続を確認しました", { durationMs: 3500 });
+          onConnectionReady?.();
+          showToast?.("GitHub 設定を保存し、同期を開始しました", { durationMs: 3500 });
           return;
         }
 

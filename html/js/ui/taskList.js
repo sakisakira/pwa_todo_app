@@ -5,7 +5,7 @@ import {
   generateAssetFilename,
   sanitizeImageAlt,
 } from "../domain/assets.js";
-import { isFutureTask, isOverdueTask } from "../domain/recurrence.js";
+import { formatLocalDate, isFutureTask, isOverdueTask } from "../domain/recurrence.js";
 import { compressImageToJpeg } from "../storage/imagePipeline.js";
 
 const LOOKAHEAD_OPTIONS = [
@@ -14,18 +14,6 @@ const LOOKAHEAD_OPTIONS = [
   { value: 3, label: "3日前" },
   { value: 7, label: "7日前" },
 ];
-
-/**
- * Format the device's local calendar date as YYYY-MM-DD.
- * @param {Date} [date=new Date()]
- * @returns {string}
- */
-export function getLocalTodayDateString(date = new Date()) {
-  const y = String(date.getFullYear()).padStart(4, "0");
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
 
 /**
  * Format YYYY-MM-DD as MM/DD for compact toast display.
@@ -112,12 +100,21 @@ function attachScopedHandleDrag(itemEl, handleEl, scopeKey, index, dragCtx) {
  *   doc: Document,
  *   store: ReturnType<import("../storage/todoStore.js").createTodoStore>,
  *   blobUrlManager?: ReturnType<import("../storage/imagePipeline.js").createBlobUrlManager>,
+ *   fetchRemoteAsset?: (filename: string) => Promise<Blob | null>,
  *   onParseWarningsChange?: (warningText: string | null) => void,
  *   showToast?: (message: string, options?: { isError?: boolean, durationMs?: number, actionLabel?: string, onAction?: () => void }) => void,
  *   onError?: (err: unknown) => void
  * }} params
  */
-export function initTaskList({ doc, store, blobUrlManager, onParseWarningsChange, showToast, onError }) {
+export function initTaskList({
+  doc,
+  store,
+  blobUrlManager,
+  fetchRemoteAsset,
+  onParseWarningsChange,
+  showToast,
+  onError,
+}) {
   const addTaskFormEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("add-task-form"));
   const addTaskTitleEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-title"));
   const addTaskDueEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-due"));
@@ -327,7 +324,7 @@ export function initTaskList({ doc, store, blobUrlManager, onParseWarningsChange
       attachTarget = null;
 
       void runSafe(async () => {
-        const today = getLocalTodayDateString();
+        const today = formatLocalDate();
         let attachedCount = 0;
         let totalBytes = 0;
 
@@ -684,9 +681,12 @@ export function initTaskList({ doc, store, blobUrlManager, onParseWarningsChange
       rowEl.appendChild(wrapEl);
 
       if (filename && blobUrlManager) {
-        void store
-          .getAssetBlob(filename)
-          .then((blob) => {
+        void (async () => {
+          try {
+            let blob = await store.getAssetBlob(filename);
+            if (!blob && fetchRemoteAsset) {
+              blob = await fetchRemoteAsset(filename);
+            }
             if (generation !== renderGeneration) {
               return;
             }
@@ -711,13 +711,13 @@ export function initTaskList({ doc, store, blobUrlManager, onParseWarningsChange
                 url,
               });
             });
-          })
-          .catch((error) => {
+          } catch (error) {
             console.warn("Failed to load cached asset:", filename, error);
             if (generation === renderGeneration) {
               placeholderEl.textContent = "エラー";
             }
-          });
+          }
+        })();
       }
     });
 
@@ -990,7 +990,7 @@ export function initTaskList({ doc, store, blobUrlManager, onParseWarningsChange
       archiveBtnEl.textContent = `完了済みを整理 (${completedCount})`;
     }
 
-    const today = getLocalTodayDateString();
+    const today = formatLocalDate();
     const fragment = doc.createDocumentFragment();
     let totalMainAndConflictVisible = 0;
     /** @type {Array<{ sectionIndex: number, taskIndex: number, task: ReturnType<typeof store.getState>["selectedDocument"]["sections"][0]["tasks"][0] }>} */
