@@ -112,11 +112,12 @@ function attachScopedHandleDrag(itemEl, handleEl, scopeKey, index, dragCtx) {
  *   doc: Document,
  *   store: ReturnType<import("../storage/todoStore.js").createTodoStore>,
  *   blobUrlManager?: ReturnType<import("../storage/imagePipeline.js").createBlobUrlManager>,
+ *   onParseWarningsChange?: (warningText: string | null) => void,
  *   showToast?: (message: string, options?: { isError?: boolean, durationMs?: number, actionLabel?: string, onAction?: () => void }) => void,
  *   onError?: (err: unknown) => void
  * }} params
  */
-export function initTaskList({ doc, store, blobUrlManager, showToast, onError }) {
+export function initTaskList({ doc, store, blobUrlManager, onParseWarningsChange, showToast, onError }) {
   const addTaskFormEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("add-task-form"));
   const addTaskTitleEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-title"));
   const addTaskDueEl = /** @type {HTMLInputElement | null} */ (doc.getElementById("new-task-due"));
@@ -388,16 +389,17 @@ export function initTaskList({ doc, store, blobUrlManager, showToast, onError })
   }
 
   /**
-   * Render Markdown parse warnings in the top banner region.
+   * Render Markdown parse warnings in the top banner region (via shared banner manager when supplied).
    * @param {Array<{ line: number, kind: string, text: string }>} warnings
    */
   function renderWarningsBanner(warnings) {
-    if (!alertBannerEl) {
-      return;
-    }
     if (!warnings || warnings.length === 0) {
-      alertBannerEl.hidden = true;
-      alertBannerEl.replaceChildren();
+      if (onParseWarningsChange) {
+        onParseWarningsChange(null);
+      } else if (alertBannerEl) {
+        alertBannerEl.hidden = true;
+        alertBannerEl.replaceChildren();
+      }
       return;
     }
 
@@ -406,12 +408,20 @@ export function initTaskList({ doc, store, blobUrlManager, showToast, onError })
       .map((w) => `L${w.line}`)
       .join(", ");
     const suffix = warnings.length > 5 ? " ほか" : "";
+    const text = `⚠️ Markdown に書式外の記述が ${warnings.length} 件あります（${lineSummary}${suffix}）。このグループを編集・保存すると認識外の行は除外されます。`;
 
-    const msgEl = doc.createElement("span");
-    msgEl.textContent = `⚠️ Markdown に書式外の記述が ${warnings.length} 件あります（${lineSummary}${suffix}）。このグループを編集・保存すると認識外の行は除外されます。`;
+    if (onParseWarningsChange) {
+      onParseWarningsChange(text);
+      return;
+    }
 
-    alertBannerEl.replaceChildren(msgEl);
-    alertBannerEl.hidden = false;
+    if (alertBannerEl) {
+      const msgEl = doc.createElement("div");
+      msgEl.className = "banner-item";
+      msgEl.textContent = text;
+      alertBannerEl.replaceChildren(msgEl);
+      alertBannerEl.hidden = false;
+    }
   }
 
   /**

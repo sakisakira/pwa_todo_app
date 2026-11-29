@@ -48,7 +48,6 @@
           class="icon-btn"
           type="button"
           aria-label="設定"
-          disabled
         >⚙</button>
       </div>
     </header>
@@ -211,6 +210,57 @@
       <div class="dialog-actions">
         <button id="image-preview-delete" class="text-btn danger-btn" type="button">削除</button>
         <button id="image-preview-close" class="text-btn primary-btn" type="button">閉じる</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog" class="app-dialog settings-dialog">
+    <form id="settings-form" class="dialog-form" method="dialog">
+      <h3 class="dialog-title">GitHub 同期設定</h3>
+      <p class="dialog-description">
+        データ保存用 Private リポジトリと Fine-grained PAT（対象リポジトリの Contents: Read and write のみ）を設定します。設定はこの端末のブラウザ内のみに保存されます。
+      </p>
+      <label class="form-field">
+        <span class="form-label">Owner（GitHub ユーザー名 / 組織名）</span>
+        <input id="settings-owner" class="text-input" type="text" placeholder="例: your-username" autocomplete="off" required>
+      </label>
+      <label class="form-field">
+        <span class="form-label">リポジトリ名（Private）</span>
+        <input id="settings-repo" class="text-input" type="text" placeholder="例: my-todo-data" autocomplete="off" required>
+      </label>
+      <label class="form-field">
+        <span class="form-label">ブランチ名</span>
+        <input id="settings-branch" class="text-input" type="text" value="main" placeholder="main" autocomplete="off" required>
+      </label>
+      <div class="form-field">
+        <label class="form-label" for="settings-pat">Fine-grained PAT</label>
+        <div class="inline-row">
+          <input id="settings-pat" class="text-input" type="password" placeholder="github_pat_..." autocomplete="off" required>
+          <button id="settings-pat-toggle" class="text-btn" type="button">表示</button>
+        </div>
+      </div>
+      <label class="form-field">
+        <span class="form-label">PAT 有効期限日（任意・7日前から予告表示）</span>
+        <input id="settings-pat-expires" class="text-input" type="date">
+      </label>
+      <div id="settings-connection-status" class="settings-status" hidden aria-live="polite"></div>
+      <div class="dialog-actions dialog-actions-split">
+        <button id="settings-clear" class="text-btn danger-btn" type="button">設定クリア</button>
+        <div class="inline-row">
+          <button id="settings-close" class="text-btn" type="button">閉じる</button>
+          <button id="settings-save-connect" class="text-btn primary-btn" type="submit">保存して接続確認</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="bootstrap-dialog" class="app-dialog">
+    <div class="dialog-form">
+      <h3 class="dialog-title">リポジトリの初期セットアップ</h3>
+      <p id="bootstrap-dialog-message" class="dialog-description"></p>
+      <div class="dialog-actions">
+        <button id="bootstrap-cancel-btn" class="text-btn" type="button">キャンセル</button>
+        <button id="bootstrap-confirm-btn" class="text-btn primary-btn" type="button">初期化する</button>
       </div>
     </div>
   </dialog>

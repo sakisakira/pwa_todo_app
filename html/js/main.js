@@ -1,12 +1,14 @@
-// Application entry point connecting IndexedDB storage, todoStore, and UI components.
+// Application entry point connecting IndexedDB storage, settings, todoStore, and UI components.
 
 import { createIndexedDbAdapter } from "./storage/db.js";
 import { createBlobUrlManager } from "./storage/imagePipeline.js";
+import { getPatExpiryNotice, loadGitHubSettings } from "./storage/settings.js";
 import { createTodoStore } from "./storage/todoStore.js";
 import { initGroupSidebar } from "./ui/groupSidebar.js";
-import { initTaskList } from "./ui/taskList.js";
+import { initSettingsModal } from "./ui/settingsModal.js";
+import { getLocalTodayDateString, initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.6.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -89,16 +91,65 @@ export function showToast(doc, message, options = {}) {
 }
 
 /**
+ * Manage multiple categorized alert banners without clobbering unrelated notices.
+ * @param {Document} doc
+ */
+function createBannerManager(doc) {
+  const regionEl = doc.getElementById("alert-banner-region");
+  /** @type {Map<string, { level: "warning" | "error", text: string }>} */
+  const banners = new Map();
+
+  function render() {
+    if (!regionEl) {
+      return;
+    }
+    if (banners.size === 0) {
+      regionEl.hidden = true;
+      regionEl.replaceChildren();
+      return;
+    }
+
+    const fragment = doc.createDocumentFragment();
+    for (const banner of banners.values()) {
+      const rowEl = doc.createElement("div");
+      rowEl.className = banner.level === "error" ? "banner-item is-error" : "banner-item";
+      rowEl.textContent = banner.text;
+      fragment.appendChild(rowEl);
+    }
+    regionEl.replaceChildren(fragment);
+    regionEl.hidden = false;
+  }
+
+  return {
+    /**
+     * @param {string} key
+     * @param {{ level: "warning" | "error", text: string } | null} banner
+     */
+    set(key, banner) {
+      if (!banner) {
+        banners.delete(key);
+      } else {
+        banners.set(key, banner);
+      }
+      render();
+    },
+  };
+}
+
+/**
  * Update the header status badge for local-only mode (before Phase 7 sync integration).
  * @param {Document} doc
  * @param {number} dirtyCount
+ * @param {boolean} hasAuthError
  */
-function updateLocalStatusBadge(doc, dirtyCount) {
+function updateLocalStatusBadge(doc, dirtyCount, hasAuthError) {
   const badgeEl = doc.getElementById("sync-status-badge");
   if (!badgeEl) {
     return;
   }
-  if (dirtyCount > 0) {
+  if (hasAuthError) {
+    badgeEl.textContent = "🔴 要対応";
+  } else if (dirtyCount > 0) {
     badgeEl.textContent = `🟡 未同期 (${dirtyCount})`;
   } else {
     badgeEl.textContent = "⚫ オフライン";
@@ -141,6 +192,20 @@ export async function bootApp() {
     const storageAdapter = await createIndexedDbAdapter();
     const store = createTodoStore(storageAdapter);
     const blobUrlManager = createBlobUrlManager();
+    const bannerManager = createBannerManager(document);
+    let hasAuthError = false;
+
+    const refreshPatExpiryBanner = (settings) => {
+      const notice = getPatExpiryNotice(settings.patExpiresAt, getLocalTodayDateString());
+      if (notice) {
+        bannerManager.set("pat-expiry", {
+          level: notice.level,
+          text: `⚠️ ${notice.message}`,
+        });
+      } else {
+        bannerManager.set("pat-expiry", null);
+      }
+    };
 
     const groupSidebar = initGroupSidebar({
       doc: document,
@@ -152,9 +217,31 @@ export async function bootApp() {
       doc: document,
       store,
       blobUrlManager,
+      onParseWarningsChange: (warningText) => {
+        bannerManager.set(
+          "markdown-warnings",
+          warningText ? { level: "warning", text: warningText } : null,
+        );
+      },
       showToast: (message, options) => showToast(document, message, options),
       onError: handleError,
     });
+
+    initSettingsModal({
+      doc: document,
+      store,
+      onSettingsChange: (settings) => {
+        refreshPatExpiryBanner(settings);
+      },
+      onAuthError: (message) => {
+        hasAuthError = Boolean(message);
+        bannerManager.set("auth-error", message ? { level: "error", text: `🔴 ${message}` } : null);
+        updateLocalStatusBadge(document, store.getState().dirtyCount, hasAuthError);
+      },
+      showToast: (message, options) => showToast(document, message, options),
+    });
+
+    refreshPatExpiryBanner(loadGitHubSettings());
 
     if (typeof window !== "undefined") {
       window.addEventListener("pagehide", () => {
@@ -165,7 +252,7 @@ export async function bootApp() {
     store.subscribe((state) => {
       groupSidebar.render(state);
       taskList.render(state);
-      updateLocalStatusBadge(document, state.dirtyCount);
+      updateLocalStatusBadge(document, state.dirtyCount, hasAuthError);
     });
 
     await store.init();

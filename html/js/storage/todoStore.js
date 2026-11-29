@@ -847,6 +847,67 @@ export function createTodoStore(storage, options = {}) {
     },
 
     /**
+     * Apply the result of a remote repository bootstrap (spec 6.5) to local IndexedDB.
+     * Preserves any existing local edits if the user already created tasks before connecting.
+     * @param {{ groupsData: { nextId: number, groups: Array<{ id: string, name: string, file: string }> }, inboxMarkdown: string, inboxSha: string, groupsSha: string }} bootstrapResult
+     */
+    async applyBootstrappedRepository(bootstrapResult) {
+      const { groupsData, inboxMarkdown, inboxSha, groupsSha } = bootstrapResult;
+      const inboxEntry = groupsData.groups[0];
+      const timestamp = now();
+
+      const hasExistingLocalEdits =
+        groups.length > 1 ||
+        groups.some((group) => {
+          if (group.dirty || group.isNew) {
+            return true;
+          }
+          const doc = parseTaskDocument(group.markdown);
+          return doc.sections.some((section) => section.tasks.length > 0);
+        });
+
+      if (!hasExistingLocalEdits) {
+        groups = [
+          {
+            id: inboxEntry.id,
+            name: inboxEntry.name,
+            file: inboxEntry.file,
+            order: 0,
+            markdown: inboxMarkdown,
+            sha: inboxSha,
+            dirty: false,
+            isNew: false,
+            renamed: false,
+            updatedAt: timestamp,
+          },
+        ];
+        manifestMeta = {
+          nextId: groupsData.nextId,
+          sha: groupsSha,
+          dirty: false,
+          deletedGroupIds: [],
+        };
+        selectedGroupId = inboxEntry.id;
+      } else {
+        // Attach the newly created remote SHAs while preserving local tasks/groups for Phase 7 push.
+        const existingInbox = groups.find((group) => group.id === inboxEntry.id);
+        if (existingInbox) {
+          existingInbox.sha = inboxSha;
+          existingInbox.isNew = false;
+          existingInbox.dirty = true;
+        }
+        manifestMeta.sha = groupsSha;
+        manifestMeta.nextId = Math.max(manifestMeta.nextId, groupsData.nextId);
+        manifestMeta.dirty = true;
+      }
+
+      await storage.putGroups(groups);
+      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await persistUiState();
+      emit();
+    },
+
+    /**
      * Add a subtask under an existing task.
      * @param {string} groupId
      * @param {number} sectionIndex
