@@ -18,6 +18,8 @@ import { createGitHubStorageClient, RemoteStorageError } from "../sync/githubCli
  *   onSettingsChange?: (settings: ReturnType<typeof loadGitHubSettings>) => void,
  *   onConnectionReady?: () => void,
  *   onAuthError?: (message: string | null) => void,
+ *   onOpenQrExport?: (rawSettings: ReturnType<typeof loadGitHubSettings>) => { ok: boolean, message?: string },
+ *   onOpenQrImport?: () => void,
  *   showToast?: (message: string, options?: { isError?: boolean, durationMs?: number }) => void
  * }} params
  */
@@ -27,6 +29,8 @@ export function initSettingsModal({
   onSettingsChange,
   onConnectionReady,
   onAuthError,
+  onOpenQrExport,
+  onOpenQrImport,
   showToast,
 }) {
   const openBtnEl = /** @type {HTMLButtonElement | null} */ (doc.getElementById("settings-btn"));
@@ -50,6 +54,12 @@ export function initSettingsModal({
   );
   const clearBtn = /** @type {HTMLButtonElement | null} */ (doc.getElementById("settings-clear"));
   const closeBtn = /** @type {HTMLButtonElement | null} */ (doc.getElementById("settings-close"));
+  const qrExportBtn = /** @type {HTMLButtonElement | null} */ (
+    doc.getElementById("settings-qr-export-btn")
+  );
+  const qrImportBtn = /** @type {HTMLButtonElement | null} */ (
+    doc.getElementById("settings-qr-import-btn")
+  );
 
   const bootstrapDialogEl = /** @type {HTMLDialogElement | null} */ (
     doc.getElementById("bootstrap-dialog")
@@ -72,7 +82,7 @@ export function initSettingsModal({
     !patInputEl ||
     !patExpiresInputEl
   ) {
-    return { open() {} };
+    return { open() {}, applyImportedSettings() {} };
   }
 
   /** @type {ReturnType<typeof createGitHubStorageClient> | null} */
@@ -192,26 +202,39 @@ export function initSettingsModal({
     });
   }
 
-  formEl.addEventListener("submit", (event) => {
-    event.preventDefault();
+  if (qrExportBtn && onOpenQrExport) {
+    qrExportBtn.addEventListener("click", () => {
+      const result = onOpenQrExport({
+        owner: ownerInputEl.value,
+        repo: repoInputEl.value,
+        branch: branchInputEl.value,
+        pat: patInputEl.value,
+        patExpiresAt: patExpiresInputEl.value,
+      });
+      if (result && !result.ok && result.message) {
+        setStatus(result.message, "error");
+      }
+    });
+  }
+
+  if (qrImportBtn && onOpenQrImport) {
+    qrImportBtn.addEventListener("click", () => {
+      onOpenQrImport();
+    });
+  }
+
+  /**
+   * Persist validated settings and run repository inspection / sync startup.
+   * @param {ReturnType<typeof loadGitHubSettings>} validatedSettings
+   * @param {{ fromHandover?: boolean }} [options={}]
+   */
+  function saveAndConnect(validatedSettings, options = {}) {
     if (isBusy) {
       return;
     }
 
-    const validation = validateGitHubSettings({
-      owner: ownerInputEl.value,
-      repo: repoInputEl.value,
-      branch: branchInputEl.value,
-      pat: patInputEl.value,
-      patExpiresAt: patExpiresInputEl.value,
-    });
-
-    if (!validation.ok) {
-      setStatus(validation.message, "error");
-      return;
-    }
-
-    const saved = saveGitHubSettings(validation.settings);
+    const saved = saveGitHubSettings(validatedSettings);
+    populateForm(saved);
     onSettingsChange?.(saved);
 
     const client = createGitHubStorageClient(saved);
@@ -220,7 +243,12 @@ export function initSettingsModal({
       saveConnectBtn.disabled = true;
       saveConnectBtn.textContent = "接続確認中...";
     }
-    setStatus("GitHub リポジトリへ接続確認しています...", "info");
+    setStatus(
+      options.fromHandover
+        ? "引き継ぎ設定を保存しました。GitHub リポジトリへ接続確認しています..."
+        : "GitHub リポジトリへ接続確認しています...",
+      "info",
+    );
 
     void (async () => {
       try {
@@ -233,7 +261,12 @@ export function initSettingsModal({
             "success",
           );
           onConnectionReady?.();
-          showToast?.("GitHub 設定を保存し、同期を開始しました", { durationMs: 3500 });
+          showToast?.(
+            options.fromHandover
+              ? "引き継ぎ設定を取り込み、同期を開始しました"
+              : "GitHub 設定を保存し、同期を開始しました",
+            { durationMs: 3500 },
+          );
           return;
         }
 
@@ -262,7 +295,38 @@ export function initSettingsModal({
         }
       }
     })();
+  }
+
+  formEl.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (isBusy) {
+      return;
+    }
+
+    const validation = validateGitHubSettings({
+      owner: ownerInputEl.value,
+      repo: repoInputEl.value,
+      branch: branchInputEl.value,
+      pat: patInputEl.value,
+      patExpiresAt: patExpiresInputEl.value,
+    });
+
+    if (!validation.ok) {
+      setStatus(validation.message, "error");
+      return;
+    }
+
+    saveAndConnect(validation.settings);
   });
 
-  return { open };
+  return {
+    open,
+    /**
+     * Save settings imported via QR scan or manual JSON paste and verify connection immediately.
+     * @param {ReturnType<typeof loadGitHubSettings>} importedSettings
+     */
+    applyImportedSettings(importedSettings) {
+      saveAndConnect(importedSettings, { fromHandover: true });
+    },
+  };
 }

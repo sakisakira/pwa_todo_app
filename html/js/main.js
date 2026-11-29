@@ -9,10 +9,11 @@ import { createSyncEngine } from "./sync/syncEngine.js";
 import { createSyncScheduler } from "./sync/syncScheduler.js";
 import { initFallbackModal } from "./ui/fallbackModal.js";
 import { initGroupSidebar } from "./ui/groupSidebar.js";
+import { initQrHandoverModal } from "./ui/qrHandoverModal.js";
 import { initSettingsModal } from "./ui/settingsModal.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.8.0";
+export const APP_VERSION = "0.9.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -230,7 +231,7 @@ export async function bootApp() {
     const blobUrlManager = createBlobUrlManager();
     const bannerManager = createBannerManager(document);
 
-    let settingsModal = { open() {} };
+    let settingsModal = { open() {}, applyImportedSettings() {} };
     let fallbackModal = {
       open() {},
       close() {},
@@ -346,6 +347,14 @@ export async function bootApp() {
       onError: handleError,
     });
 
+    const qrHandoverModal = initQrHandoverModal({
+      doc: document,
+      onImportSettings: (importedSettings) => {
+        settingsModal.applyImportedSettings(importedSettings);
+      },
+      showToast: (message, options) => showToast(document, message, options),
+    });
+
     settingsModal = initSettingsModal({
       doc: document,
       store,
@@ -360,6 +369,8 @@ export async function bootApp() {
         bannerManager.set("sync-error", message ? { level: "error", text: `🔴 ${message}` } : null);
         syncEngine.notifyStatusChanged();
       },
+      onOpenQrExport: (rawSettings) => qrHandoverModal.openExport(rawSettings),
+      onOpenQrImport: () => qrHandoverModal.openImport(),
       showToast: (message, options) => showToast(document, message, options),
     });
 
@@ -415,6 +426,7 @@ export async function bootApp() {
 
     if (typeof window !== "undefined") {
       window.addEventListener("pagehide", () => {
+        qrHandoverModal.stopCamera();
         syncScheduler.stop();
         blobUrlManager.revokeAll();
       });

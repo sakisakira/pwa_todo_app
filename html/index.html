@@ -264,6 +264,17 @@
         <span class="form-label">PAT 有効期限日（任意・7日前から予告表示）</span>
         <input id="settings-pat-expires" class="text-input" type="date">
       </label>
+      <div class="settings-handover-box">
+        <span class="form-label">端末間引き継ぎ（PC ⇄ スマホ PWA）</span>
+        <div class="settings-handover-actions">
+          <button id="settings-qr-export-btn" class="text-btn" type="button">
+            スマホ連携用 QR コードを表示
+          </button>
+          <button id="settings-qr-import-btn" class="text-btn" type="button">
+            QR スキャン / JSON 取り込み
+          </button>
+        </div>
+      </div>
       <div id="settings-connection-status" class="settings-status" hidden aria-live="polite"></div>
       <div class="dialog-actions dialog-actions-split">
         <button id="settings-clear" class="text-btn danger-btn" type="button">設定クリア</button>
@@ -305,6 +316,67 @@
         <button id="groups-error-resync-btn" class="text-btn primary-btn" type="button">
           修正したので再同期する
         </button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="qr-export-dialog" class="app-dialog qr-dialog">
+    <div class="dialog-form">
+      <h3 class="dialog-title">スマホ連携用 QR コード</h3>
+      <p id="qr-export-target" class="form-hint"></p>
+      <div class="qr-canvas-wrap">
+        <canvas
+          id="qr-export-canvas"
+          class="qr-canvas"
+          aria-label="設定引き継ぎ用 QR コード"
+        ></canvas>
+      </div>
+      <div class="qr-security-warning">
+        ⚠️ この QR コードには GitHub PAT が含まれています。スクリーンショットの保存や第三者への共有は行わないでください。スマホ側の PWA 設定画面「QR スキャン」から読み取ってください。
+      </div>
+      <div class="dialog-actions dialog-actions-split">
+        <button id="qr-export-copy-btn" class="text-btn" type="button">設定 JSON をコピー</button>
+        <button id="qr-export-close-btn" class="text-btn primary-btn" type="button">閉じる</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="qr-import-dialog" class="app-dialog qr-dialog">
+    <div class="dialog-form">
+      <h3 class="dialog-title">QR コード / JSON から設定を取り込む</h3>
+      <p class="dialog-description">
+        PC 画面に表示したスマホ連携用 QR コードをアプリ内カメラで読み取ると、設定と PAT が即座にこの端末へ保存されます。
+      </p>
+      <div class="inline-row">
+        <button id="qr-scan-start-btn" class="text-btn primary-btn" type="button">
+          カメラを起動してスキャン
+        </button>
+        <button id="qr-scan-stop-btn" class="text-btn danger-btn" type="button" hidden>
+          カメラを停止
+        </button>
+      </div>
+      <div id="qr-scanner-stage" class="qr-scanner-stage" hidden>
+        <video id="qr-scanner-video" class="qr-scanner-video" playsinline muted autoplay></video>
+        <div class="qr-scanner-guide" aria-hidden="true"></div>
+      </div>
+      <div id="qr-import-status" class="settings-status" hidden aria-live="polite"></div>
+      <form id="qr-manual-import-form" class="qr-manual-section">
+        <label class="form-field">
+          <span class="form-label">手動コピー＆ペースト入力（緊急時・カメラ未使用時）</span>
+          <textarea
+            id="qr-manual-json-input"
+            class="text-input qr-manual-textarea"
+            rows="4"
+            placeholder='{"v":1,"owner":"...","repo":"...","branch":"main","pat":"github_pat_..."}'
+            autocomplete="off"
+          ></textarea>
+        </label>
+        <div class="dialog-actions">
+          <button class="text-btn" type="submit">JSON から設定を取り込む</button>
+        </div>
+      </form>
+      <div class="dialog-actions">
+        <button id="qr-import-close-btn" class="text-btn" type="button">閉じる</button>
       </div>
     </div>
   </dialog>
