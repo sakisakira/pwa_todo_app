@@ -106,3 +106,37 @@ test("extractReferencedAssets collects only local ../assets/ image filenames", (
   const assets = extractReferencedAssets(SPEC_EXAMPLE_MD);
   assert.deepEqual([...assets].sort(), ["20261126_a1b2c3.jpg", "20261126_d4e5f6.jpg"]);
 });
+
+test("parseTaskDocument and serializeTaskDocument round-trip multiline task notes with blank lines and emojis", () => {
+  const mdWithNotes = `# 買い物リスト
+
+- [ ] 冷蔵庫の掃除 \`due:2026-11-25\`
+  > まず電源を切って霜取りする 🧊
+  >
+  > https://example.com/guide
+  - [x] 賞味期限切れをチェック
+  - ![メモ画像](../assets/20261126_a1b2c3.jpg)
+- [ ] メモなしタスク
+`;
+
+  const doc = parseTaskDocument(mdWithNotes);
+  assert.deepEqual(doc.warnings, []);
+  assert.equal(
+    doc.sections[0].tasks[0].note,
+    "まず電源を切って霜取りする 🧊\n\nhttps://example.com/guide",
+  );
+  assert.equal(doc.sections[0].tasks[1].note, "");
+  assert.equal(serializeTaskDocument(doc), mdWithNotes);
+
+  // Hand-edited Markdown where note lines appear after subtasks/images parses cleanly too.
+  const reorderedMd = `# 手編集
+
+- [ ] タスクA
+  - [ ] 子1
+  > 後ろに書かれたメモ
+`;
+  const reorderedDoc = parseTaskDocument(reorderedMd);
+  assert.deepEqual(reorderedDoc.warnings, []);
+  assert.equal(reorderedDoc.sections[0].tasks[0].note, "後ろに書かれたメモ");
+  assert.equal(reorderedDoc.sections[0].tasks[0].subtasks.length, 1);
+});

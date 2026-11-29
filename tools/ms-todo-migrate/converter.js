@@ -227,8 +227,6 @@ export function convertMsTodoDump(dump, options = {}) {
   /** @type {Array<{ path: string, bytes: Uint8Array, groupName: string, taskTitle: string, name: string, contentType: string }>} */
   const unconvertedAttachments = [];
 
-  /** @type {Array<{ groupName: string, taskTitle: string, note: string }>} */
-  const preservedNotes = [];
   /** @type {Array<{ groupName: string, taskTitle: string, reason: string }>} */
   const unsupportedRecurrences = [];
   /** @type {Set<string>} */
@@ -237,6 +235,7 @@ export function convertMsTodoDump(dump, options = {}) {
   let activeTaskCount = 0;
   let archivedTaskCount = 0;
   let subtaskCount = 0;
+  let migratedNoteCount = 0;
 
   let nextId = 2;
 
@@ -301,11 +300,7 @@ export function convertMsTodoDump(dump, options = {}) {
 
       const noteText = extractNoteText(rawTask?.body);
       if (noteText) {
-        preservedNotes.push({
-          groupName: entry.name,
-          taskTitle: title,
-          note: noteText,
-        });
+        migratedNoteCount += 1;
       }
 
       const images = [];
@@ -354,6 +349,7 @@ export function convertMsTodoDump(dump, options = {}) {
         completed,
         due,
         repeat: completed ? null : recurrenceInfo.repeat,
+        note: noteText,
         subtasks,
         images,
       };
@@ -406,7 +402,7 @@ export function convertMsTodoDump(dump, options = {}) {
     activeTaskCount,
     archivedTaskCount,
     subtaskCount,
-    noteCount: preservedNotes.length,
+    noteCount: migratedNoteCount,
     unsupportedRecurrenceCount: unsupportedRecurrences.length,
     jpegAssetCount: assetFiles.length,
     otherAttachmentCount: unconvertedAttachments.length,
@@ -420,9 +416,9 @@ export function convertMsTodoDump(dump, options = {}) {
     `- アクティブタスク数（\`tasks/*.md\`）: ${stats.activeTaskCount}`,
     `- アーカイブ振り分け数（\`archive/*.md\`）: ${stats.archivedTaskCount}`,
     `- サブタスク（ステップ）数: ${stats.subtaskCount}`,
+    `- 移行したタスクメモ数（Markdown の \`  > \` へ直接反映済み）: ${stats.noteCount}`,
     `- JPEG 添付画像数（\`assets/*.jpg\`）: ${stats.jpegAssetCount}`,
     `- 非 JPEG 添付ファイル数（\`attachments_unconverted/\`）: ${stats.otherAttachmentCount}`,
-    `- 退避したタスクメモ数: ${stats.noteCount}`,
     `- 手動確認が必要な繰り返しルール数: ${stats.unsupportedRecurrenceCount}`,
     "",
   ];
@@ -439,7 +435,7 @@ export function convertMsTodoDump(dump, options = {}) {
     reportLines.push(
       "## 非 JPEG 添付ファイル（手動確認・アプリから再添付が必要）",
       "",
-      "本アプリ仕様（v2.4）では添付画像を JPEG へ一本化しているため、PNG 等の画像は `attachments_unconverted/` に原本を退避しています。",
+      "本アプリ仕様（v2.5）では添付画像を JPEG へ一本化しているため、PNG 等の画像は `attachments_unconverted/` に原本を退避しています。",
       "",
     );
     for (const item of unconvertedAttachments) {
@@ -448,18 +444,6 @@ export function convertMsTodoDump(dump, options = {}) {
       );
     }
     reportLines.push("");
-  }
-
-  if (preservedNotes.length > 0) {
-    reportLines.push(
-      "## 退避したタスクメモ（MS To Do Notes）",
-      "",
-      "本アプリの厳格 Markdown サブセットには本文メモ欄がないため、消失防止として以下に退避しています。",
-      "",
-    );
-    for (const item of preservedNotes) {
-      reportLines.push(`### ${item.groupName} / ${item.taskTitle}`, "", item.note, "");
-    }
   }
 
   return {

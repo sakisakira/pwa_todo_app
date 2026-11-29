@@ -164,6 +164,7 @@ test("convertMsTodoDump produces spec v2.4 compliant groups.json, Markdown, year
 
   const shoppingMd = result.taskFiles.find((f) => f.path === "tasks/0002_shopping.md")?.content ?? "";
   assert.match(shoppingMd, /- \[ \] 買い物 `due:2026-11-29` `repeat:weekly`/);
+  assert.match(shoppingMd, /  > 特売日をチェック/);
   assert.match(shoppingMd, /  - \[ \] 卵🥚/);
   assert.match(shoppingMd, /  - \[x\] ヨーグルト🍦/);
   assert.match(shoppingMd, /  - !\[receipt\]\(\.\.\/assets\/20261129_[a-z0-9]{6}\.jpg\)/);
@@ -174,10 +175,11 @@ test("convertMsTodoDump produces spec v2.4 compliant groups.json, Markdown, year
   assert.equal(result.archiveFiles[0].path, "archive/0002_shopping_2025.md");
   assert.match(result.archiveFiles[0].content, /- \[x\] 昨年買った備品/);
 
-  // JPEG goes to assets/, PNG goes to attachments_unconverted/, notes & unsupported recurrence go to report.
+  // JPEG goes to assets/, PNG goes to attachments_unconverted/, notes are migrated directly into Markdown.
   assert.equal(result.assetFiles.length, 1);
   assert.equal(result.unconvertedAttachments.length, 1);
-  assert.match(result.reportMarkdown, /特売日をチェック/);
+  assert.equal(result.stats.noteCount, 1);
+  assert.match(result.reportMarkdown, /移行したタスクメモ数.*: 1/);
   assert.match(result.reportMarkdown, /隔週のゴミ出し/);
   assert.match(result.reportMarkdown, /memo\.png/);
 

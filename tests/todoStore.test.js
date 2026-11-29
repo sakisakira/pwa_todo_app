@@ -380,3 +380,45 @@ test("attachTaskImage retries filename generation on local collision without ove
   assert.equal(await (await store.getAssetBlob("20261128_aaaaaa.jpg"))?.text(), "first-image");
   assert.equal(await (await store.getAssetBlob("20261128_bbbbbb.jpg"))?.text(), "second-image");
 });
+
+test("todoStore supports creating, editing, moving, archiving, and clearing multiline task notes", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage, { now: () => "2026-11-29T19:20:00.000Z" });
+  await store.init();
+
+  await store.addTask("0001_inbox", {
+    title: "病院予約",
+    note: "電話番号: 03-0000-0000\n診察券を持参",
+  });
+
+  let task = store.getState().selectedDocument?.sections[0].tasks[0];
+  assert.equal(task?.note, "電話番号: 03-0000-0000\n診察券を持参");
+
+  await store.updateTask("0001_inbox", 0, 0, {
+    note: "電話番号: 03-0000-0000\n\n保険証も持参",
+  });
+  task = store.getState().selectedDocument?.sections[0].tasks[0];
+  assert.equal(task?.note, "電話番号: 03-0000-0000\n\n保険証も持参");
+
+  // Moving to another group preserves the note.
+  const other = await store.createGroup("健康", "health");
+  await store.moveTaskToGroup("0001_inbox", 0, 0, other.id);
+  await store.selectGroup(other.id);
+  assert.equal(
+    store.getState().selectedDocument?.sections[0].tasks[0].note,
+    "電話番号: 03-0000-0000\n\n保険証も持参",
+  );
+
+  // Archiving preserves note lines in archiveQueue markdownBlock.
+  await store.toggleTask(other.id, 0, 0);
+  await store.archiveCompletedTasks(other.id, 2026);
+  const queue = await storage.getAllArchiveQueue();
+  assert.match(queue[0].markdownBlock, /  > 電話番号: 03-0000-0000/);
+  assert.match(queue[0].markdownBlock, /  > 保険証も持参/);
+
+  // Clearing a note removes `  > ` lines cleanly.
+  await store.addTask(other.id, { title: "メモ削除テスト", note: "一時メモ" });
+  await store.updateTask(other.id, 0, 0, { note: "   \n  " });
+  assert.equal(store.getState().selectedDocument?.sections[0].tasks[0].note, "");
+  assert.doesNotMatch(store.getState().selectedGroup?.markdown ?? "", /^  >/m);
+});

@@ -89,7 +89,7 @@ async function main() {
     `Summary: ${result.stats.groupCount} group(s), ${result.stats.activeTaskCount} active task(s), ` +
       `${result.stats.archivedTaskCount} archived task(s), ${result.stats.subtaskCount} subtask(s), ` +
       `${result.stats.jpegAssetCount} JPEG asset(s), ${result.stats.otherAttachmentCount} other attachment(s), ` +
-      `${result.stats.noteCount} preserved note(s), ${result.stats.unsupportedRecurrenceCount} unsupported recurrence(s).`,
+      `${result.stats.noteCount} migrated note(s), ${result.stats.unsupportedRecurrenceCount} unsupported recurrence(s).`,
   );
   console.log(`See ${path.join(resolvedOut, "migration_report.md")} for details.`);
 }

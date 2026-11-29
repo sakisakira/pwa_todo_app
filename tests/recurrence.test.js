@@ -118,3 +118,21 @@ test("isFutureTask and isOverdueTask classify task dates accurately", () => {
   assert.equal(isFutureTask({ completed: true, due: "2026-12-20" }, today, 0), false);
   assert.equal(isFutureTask({ completed: false, due: null }, today, 0), false);
 });
+
+test("splitRecurringTaskOnComplete preserves task notes on both completed and next instances", () => {
+  const original = {
+    title: "家賃振込",
+    completed: false,
+    due: "2026-11-29",
+    repeat: "monthly",
+    note: "振込先: 〇〇銀行 1234567\n名義: タロウ",
+    subtasks: [],
+    images: [],
+  };
+
+  const { completedTask, nextTask } = splitRecurringTaskOnComplete(original, "2026-11-29");
+  assert.equal(completedTask.note, original.note);
+  assert.ok(nextTask !== null);
+  assert.equal(nextTask.note, original.note);
+  assert.equal(nextTask.due, "2026-12-29");
+});
