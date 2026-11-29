@@ -5,11 +5,9 @@ import { buildArchiveFilePath, buildTaskFilePath, parseGroupsJson, serializeGrou
 import { parseTaskDocument } from "../domain/markdown.js";
 import { mergeConflictedMarkdown, mergeGroupsManifest } from "../domain/merge.js";
 import { formatLocalDateTime } from "../domain/recurrence.js";
+import { META_KEYS } from "../storage/db.js";
 import { isGitHubConfigured } from "../storage/settings.js";
 import { createGitHubStorageClient, RemoteStorageError } from "./githubClient.js";
-
-const META_KEY_MANIFEST = "manifest";
-const META_KEY_SYNC_STATE = "syncState";
 
 /**
  * Determine whether any group's Markdown currently contains a `## ` conflict section.
@@ -73,7 +71,8 @@ export function computeSyncStatus(info) {
  *   createClient?: (settings: { owner: string, repo: string, branch: string, pat: string }) => ReturnType<typeof createGitHubStorageClient>,
  *   isOnline?: () => boolean,
  *   nowDate?: () => Date,
- *   onStatusChange?: (snapshot: ReturnType<typeof buildStatusSnapshot>) => void
+ *   onStatusChange?: (snapshot: ReturnType<typeof buildStatusSnapshot>) => void,
+ *   onGroupsRenumbered?: (renumbered: Array<{ oldId: string, newId: string, oldFile: string, newFile: string }>) => void
  * }} deps
  */
 export function createSyncEngine(deps) {
@@ -85,13 +84,17 @@ export function createSyncEngine(deps) {
     isOnline = () => (typeof navigator !== "undefined" ? navigator.onLine !== false : true),
     nowDate = () => new Date(),
     onStatusChange,
+    onGroupsRenumbered,
   } = deps;
 
   let isSyncing = false;
   let resyncRequested = false;
   let lastSyncedAt = /** @type {string | null} */ (null);
   let lastTreeETag = /** @type {string | null} */ (null);
-  let lastError = /** @type {{ kind: string, message: string } | null} */ (null);
+  let lastError =
+    /** @type {{ kind: string, message: string, parseKind?: string, detail?: string, detectedAt?: string } | null} */ (
+      null
+    );
   let lastSyncFinishedMs = 0;
 
   /** @type {Map<string, Promise<Blob | null>>} */
@@ -134,7 +137,7 @@ export function createSyncEngine(deps) {
   }
 
   async function loadPersistedSyncState() {
-    const saved = await storage.getMeta(META_KEY_SYNC_STATE);
+    const saved = await storage.getMeta(META_KEYS.SYNC_STATE);
     if (saved && typeof saved === "object") {
       lastSyncedAt = typeof saved.lastSyncedAt === "string" ? saved.lastSyncedAt : null;
       lastTreeETag = typeof saved.lastTreeETag === "string" ? saved.lastTreeETag : null;
@@ -145,7 +148,7 @@ export function createSyncEngine(deps) {
   }
 
   async function saveSyncState() {
-    await storage.putMeta(META_KEY_SYNC_STATE, {
+    await storage.putMeta(META_KEYS.SYNC_STATE, {
       lastSyncedAt,
       lastTreeETag,
       lastError,
@@ -157,7 +160,7 @@ export function createSyncEngine(deps) {
    */
   async function hasLocalPendingChanges() {
     const localGroups = await storage.getAllGroups();
-    const manifestMeta = (await storage.getMeta(META_KEY_MANIFEST)) ?? { dirty: false };
+    const manifestMeta = (await storage.getMeta(META_KEYS.MANIFEST)) ?? { dirty: false };
     const allAssets = await storage.getAllAssets();
     const archiveQueue = await storage.getAllArchiveQueue();
 
@@ -188,13 +191,13 @@ export function createSyncEngine(deps) {
     // Step 1: Fetch recursive Git tree with If-None-Match (ETag) optimization.
     let tree = await client.getTree(lastTreeETag);
     if (tree.status === "not_modified") {
-      if (!localPending) {
+      if (!localPending && !lastError) {
         lastSyncedAt = nowDate().toISOString();
         lastError = null;
         await saveSyncState();
-        return { outcome: "not_modified", pushed: false };
+        return { outcome: "not_modified", pushed: false, renumbered: [] };
       }
-      // Local pending changes need exact remote SHAs before pushing.
+      // Local pending changes or unresolved sync errors require fresh tree/file inspection.
       tree = await client.getTree(null);
     }
 
@@ -227,7 +230,7 @@ export function createSyncEngine(deps) {
 
     // Load current persisted local state.
     let localGroups = await storage.getAllGroups();
-    let manifestMeta = (await storage.getMeta(META_KEY_MANIFEST)) ?? {
+    let manifestMeta = (await storage.getMeta(META_KEYS.MANIFEST)) ?? {
       nextId: localGroups.length + 1,
       sha: null,
       dirty: false,
@@ -260,12 +263,18 @@ export function createSyncEngine(deps) {
         lastError = {
           kind: "groups_json_invalid",
           message: `groups.json の形式が正しくありません (${parsed.kind}): ${parsed.message}`,
+          parseKind: parsed.kind,
+          detail: parsed.message,
+          detectedAt: nowDate().toISOString(),
         };
         await saveSyncState();
-        return { outcome: "groups_json_invalid", pushed: false };
+        return { outcome: "groups_json_invalid", pushed: false, renumbered: [] };
       }
       remoteGroupsData = parsed.data;
     }
+
+    /** @type {Array<{ oldId: string, newId: string, oldFile: string, newFile: string }>} */
+    let renumbered = [];
 
     if (remoteGroupsData) {
       const deletedSet = new Set(deletedGroupIds);
@@ -279,8 +288,6 @@ export function createSyncEngine(deps) {
       };
 
       let finalManifestData;
-      /** @type {Array<{ oldId: string, newId: string, oldFile: string, newFile: string }>} */
-      let renumbered = [];
 
       if (manifestMeta.dirty || newGroupIds.length > 0 || renamedGroupIds.length > 0 || deletedSet.size > 0) {
         const filteredRemoteData = {
@@ -299,6 +306,9 @@ export function createSyncEngine(deps) {
       }
 
       // Apply renumbering for colliding new local groups before task push.
+      const storedUiState = renumbered.length > 0 ? await storage.getMeta(META_KEYS.UI_STATE) : null;
+      let updatedUiSelectedId = storedUiState?.selectedGroupId ?? null;
+
       for (const item of renumbered) {
         const oldRecord = localById.get(item.oldId);
         if (oldRecord) {
@@ -316,6 +326,10 @@ export function createSyncEngine(deps) {
           await storage.putGroup(updatedRecord);
         }
 
+        if (updatedUiSelectedId === item.oldId) {
+          updatedUiSelectedId = item.newId;
+        }
+
         // Keep pending archive queue aligned if any entry referenced oldId.
         const archiveItems = await storage.getAllArchiveQueue();
         for (const qItem of archiveItems) {
@@ -328,6 +342,17 @@ export function createSyncEngine(deps) {
             });
           }
         }
+      }
+
+      if (
+        storedUiState &&
+        updatedUiSelectedId &&
+        updatedUiSelectedId !== storedUiState.selectedGroupId
+      ) {
+        await storage.putMeta(META_KEYS.UI_STATE, {
+          ...storedUiState,
+          selectedGroupId: updatedUiSelectedId,
+        });
       }
 
       // Reconcile local groups list with finalManifestData.
@@ -370,7 +395,7 @@ export function createSyncEngine(deps) {
         sha: latestGroupsSha,
       };
       await storage.putGroups(localGroups);
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
     }
 
     let didPush = false;
@@ -494,7 +519,7 @@ export function createSyncEngine(deps) {
         dirty: false,
         deletedGroupIds: [],
       };
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       didPush = true;
     }
 
@@ -531,10 +556,15 @@ export function createSyncEngine(deps) {
     lastError = null;
     await saveSyncState();
 
+    if (renumbered.length > 0) {
+      onGroupsRenumbered?.(renumbered);
+    }
+
     return {
       outcome: "synced",
       pushed: didPush,
       detectedConflict,
+      renumbered,
     };
   }
 

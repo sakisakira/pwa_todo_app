@@ -1017,16 +1017,82 @@ export function initTaskList({
       });
 
       if (section.type === "conflict") {
-        const conflictHeaderEl = doc.createElement("div");
-        conflictHeaderEl.className = "conflict-section-header";
-        conflictHeaderEl.textContent = section.heading ?? "⚠️ 競合した変更";
-        fragment.appendChild(conflictHeaderEl);
-      }
+        const conflictBlockEl = doc.createElement("section");
+        conflictBlockEl.className = "conflict-block";
+        conflictBlockEl.setAttribute("aria-label", section.heading ?? "競合した変更");
 
-      if (visibleEntries.length > 0 || section.type === "conflict") {
+        const conflictHeaderEl = doc.createElement("div");
+        conflictHeaderEl.className = "conflict-block-header";
+
+        const titleWrapEl = doc.createElement("div");
+        titleWrapEl.className = "conflict-block-title-wrap";
+
+        const headingEl = doc.createElement("div");
+        headingEl.className = "conflict-section-title";
+        headingEl.textContent = section.heading ?? "⚠️ 競合した変更";
+
+        const hintEl = doc.createElement("p");
+        hintEl.className = "conflict-section-hint";
+        hintEl.textContent =
+          "別端末の変更と競合しました。重複タスクを削除・整理してから「解決済み」を押してください。";
+
+        titleWrapEl.append(headingEl, hintEl);
+
+        const resolveBtn = doc.createElement("button");
+        resolveBtn.type = "button";
+        resolveBtn.className = "text-btn conflict-resolve-btn";
+        resolveBtn.textContent = "解決済み";
+        resolveBtn.title = "競合見出しを除去して残タスクを通常リストへ統合";
+        resolveBtn.addEventListener("click", () => {
+          void runSafe(async () => {
+            const result = await store.resolveConflictSection(selectedGroup.id, sectionIndex);
+            if (result.resolved) {
+              const msg =
+                result.mergedTaskCount > 0
+                  ? `競合を解決済みにしました（${result.mergedTaskCount} 件を通常リストへ統合）`
+                  : "競合ブロックを解決済みにしました";
+              showToast?.(msg, { durationMs: 3500 });
+            }
+          });
+        });
+
+        conflictHeaderEl.append(titleWrapEl, resolveBtn);
+        conflictBlockEl.appendChild(conflictHeaderEl);
+
         const sectionListEl = doc.createElement("div");
-        sectionListEl.className =
-          section.type === "conflict" ? "task-section task-section-conflict" : "task-section";
+        sectionListEl.className = "task-section task-section-conflict";
+
+        if (visibleEntries.length === 0) {
+          const emptyConflictEl = doc.createElement("p");
+          emptyConflictEl.className = "conflict-empty-hint";
+          emptyConflictEl.textContent =
+            "重複タスクは整理済みです。「解決済み」を押すとこの競合枠を閉じられます。";
+          sectionListEl.appendChild(emptyConflictEl);
+        } else {
+          visibleEntries.forEach((entry, displayIndex) => {
+            totalMainAndConflictVisible += 1;
+            sectionListEl.appendChild(
+              buildTaskCard({
+                selectedGroup,
+                sectionIndex,
+                entry,
+                displayIndex,
+                entries: visibleEntries,
+                today,
+                allGroups: state.groups,
+                dragScopeKey: `task:${selectedGroup.id}:${sectionIndex}:active`,
+                taskDragCtx,
+                generation,
+              }),
+            );
+          });
+        }
+
+        conflictBlockEl.appendChild(sectionListEl);
+        fragment.appendChild(conflictBlockEl);
+      } else if (visibleEntries.length > 0) {
+        const sectionListEl = doc.createElement("div");
+        sectionListEl.className = "task-section";
 
         visibleEntries.forEach((entry, displayIndex) => {
           totalMainAndConflictVisible += 1;

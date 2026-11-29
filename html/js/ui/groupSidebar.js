@@ -74,6 +74,7 @@ export function initGroupSidebar({ doc, store, onGroupSelected, onError }) {
   const addGroupBtn = doc.getElementById("add-group-btn");
   const currentGroupNameEl = doc.getElementById("current-group-name");
   const currentGroupIdEl = doc.getElementById("current-group-id");
+  const currentGroupConflictBadgeEl = doc.getElementById("current-group-conflict-badge");
 
   const dialogEl = /** @type {HTMLDialogElement | null} */ (doc.getElementById("group-dialog"));
   const formEl = /** @type {HTMLFormElement | null} */ (doc.getElementById("group-dialog-form"));
@@ -187,9 +188,15 @@ export function initGroupSidebar({ doc, store, onGroupSelected, onError }) {
     if (state.selectedGroup) {
       currentGroupNameEl.textContent = state.selectedGroup.name;
       currentGroupIdEl.textContent = `ID: ${state.selectedGroup.id}`;
+      if (currentGroupConflictBadgeEl) {
+        currentGroupConflictBadgeEl.hidden = !state.selectedGroup.hasConflict;
+      }
     } else {
       currentGroupNameEl.textContent = "グループなし";
       currentGroupIdEl.textContent = "ID: ---";
+      if (currentGroupConflictBadgeEl) {
+        currentGroupConflictBadgeEl.hidden = true;
+      }
     }
 
     const fragment = doc.createDocumentFragment();
@@ -211,6 +218,9 @@ export function initGroupSidebar({ doc, store, onGroupSelected, onError }) {
       if (group.id === state.selectedGroupId) {
         rowEl.classList.add("is-active");
       }
+      if (group.hasConflict) {
+        rowEl.classList.add("has-conflict");
+      }
 
       const handleEl = doc.createElement("span");
       handleEl.className = "drag-handle";
@@ -229,6 +239,14 @@ export function initGroupSidebar({ doc, store, onGroupSelected, onError }) {
       nameSpan.className = "group-item-name";
       nameSpan.textContent = group.name;
       selectBtn.appendChild(nameSpan);
+
+      if (group.hasConflict) {
+        const conflictBadge = doc.createElement("span");
+        conflictBadge.className = "conflict-badge";
+        conflictBadge.title = "コンフリクトが発生しています";
+        conflictBadge.textContent = "⚠️ 競合";
+        selectBtn.appendChild(conflictBadge);
+      }
 
       if (group.dirty) {
         const dirtyDot = doc.createElement("span");

@@ -7,11 +7,12 @@ import { getPatExpiryNotice, loadGitHubSettings } from "./storage/settings.js";
 import { createTodoStore } from "./storage/todoStore.js";
 import { createSyncEngine } from "./sync/syncEngine.js";
 import { createSyncScheduler } from "./sync/syncScheduler.js";
+import { initFallbackModal } from "./ui/fallbackModal.js";
 import { initGroupSidebar } from "./ui/groupSidebar.js";
 import { initSettingsModal } from "./ui/settingsModal.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.7.0";
+export const APP_VERSION = "0.8.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -99,7 +100,7 @@ export function showToast(doc, message, options = {}) {
  */
 function createBannerManager(doc) {
   const regionEl = doc.getElementById("alert-banner-region");
-  /** @type {Map<string, { level: "warning" | "error", text: string }>} */
+  /** @type {Map<string, { level: "warning" | "error", text: string, actionLabel?: string, onAction?: () => void }>} */
   const banners = new Map();
 
   function render() {
@@ -116,7 +117,21 @@ function createBannerManager(doc) {
     for (const banner of banners.values()) {
       const rowEl = doc.createElement("div");
       rowEl.className = banner.level === "error" ? "banner-item is-error" : "banner-item";
-      rowEl.textContent = banner.text;
+
+      const textEl = doc.createElement("span");
+      textEl.className = "banner-text";
+      textEl.textContent = banner.text;
+      rowEl.appendChild(textEl);
+
+      if (banner.actionLabel && banner.onAction) {
+        const actionBtn = doc.createElement("button");
+        actionBtn.type = "button";
+        actionBtn.className = "banner-action-btn";
+        actionBtn.textContent = banner.actionLabel;
+        actionBtn.addEventListener("click", () => banner.onAction());
+        rowEl.appendChild(actionBtn);
+      }
+
       fragment.appendChild(rowEl);
     }
     regionEl.replaceChildren(fragment);
@@ -126,7 +141,7 @@ function createBannerManager(doc) {
   return {
     /**
      * @param {string} key
-     * @param {{ level: "warning" | "error", text: string } | null} banner
+     * @param {{ level: "warning" | "error", text: string, actionLabel?: string, onAction?: () => void } | null} banner
      */
     set(key, banner) {
       if (!banner) {
@@ -216,18 +231,56 @@ export async function bootApp() {
     const bannerManager = createBannerManager(document);
 
     let settingsModal = { open() {} };
+    let fallbackModal = {
+      open() {},
+      close() {},
+      updateView() {},
+    };
+
+    const jumpToFirstConflictGroup = async () => {
+      const state = store.getState();
+      const firstConflictId = state.conflictGroupIds?.[0];
+      if (!firstConflictId) {
+        return;
+      }
+      await store.selectGroup(firstConflictId);
+      mobileNav.showTasksView();
+      const targetGroup = store.getState().groups.find((g) => g.id === firstConflictId);
+      showToast(
+        document,
+        `コンフリクト発生中のグループ「${targetGroup?.name ?? firstConflictId}」を表示しました`,
+        { isError: true, durationMs: 4000 },
+      );
+    };
 
     const syncEngine = createSyncEngine({
       storage: storageAdapter,
       store,
       getSettings: () => loadGitHubSettings(),
+      onGroupsRenumbered: (renumbered) => {
+        const summary = renumbered.map((item) => `${item.oldId} → ${item.newId}`).join(", ");
+        showToast(document, `新規グループの ID 衝突を自動再採番しました（${summary}）`, {
+          durationMs: 5000,
+        });
+      },
       onStatusChange: (status) => {
         updateSyncHeaderControls(document, status);
+        fallbackModal.updateView({ storeState: store.getState(), syncStatus: status });
 
         if (status.lastError?.kind === "unauthorized") {
-          bannerManager.set("sync-error", { level: "error", text: `🔴 ${status.lastError.message}` });
+          bannerManager.set("sync-error", {
+            level: "error",
+            text: `🔴 ${status.lastError.message}`,
+            actionLabel: "設定を開く",
+            onAction: () => settingsModal.open(),
+          });
         } else if (status.lastError?.kind === "groups_json_invalid") {
-          bannerManager.set("sync-error", { level: "error", text: `🔴 ${status.lastError.message}` });
+          bannerManager.set("sync-error", {
+            level: "error",
+            text: `🔴 ${status.lastError.message}`,
+            actionLabel: "詳細・修復を開く",
+            onAction: () => fallbackModal.open(syncEngine.getStatus(), store.getState()),
+          });
         } else {
           bannerManager.set("sync-error", null);
         }
@@ -235,12 +288,24 @@ export async function bootApp() {
         if (status.hasConflict) {
           bannerManager.set("conflict-notice", {
             level: "error",
-            text: "⚠️ コンフリクトが発生したグループがあります。内容を確認・整理してください。",
+            text: "⚠️ コンフリクトが発生したグループがあります。重複を整理して「解決済み」を押してください。",
+            actionLabel: "競合グループを開く",
+            onAction: () => {
+              void jumpToFirstConflictGroup().catch(handleError);
+            },
           });
         } else {
           bannerManager.set("conflict-notice", null);
         }
       },
+    });
+
+    fallbackModal = initFallbackModal({
+      doc: document,
+      getSettings: () => loadGitHubSettings(),
+      onResync: () => syncEngine.syncNow("manual"),
+      onOpenSettings: () => settingsModal.open(),
+      showToast: (message, options) => showToast(document, message, options),
     });
 
     const syncScheduler = createSyncScheduler({ syncEngine });
@@ -314,14 +379,17 @@ export async function bootApp() {
           return;
         }
         if (status.state === "attention") {
-          if (status.lastError?.kind === "unauthorized") {
+          if (status.lastError?.kind === "groups_json_invalid") {
+            fallbackModal.open(status, store.getState());
+          } else if (
+            status.lastError?.kind === "unauthorized" ||
+            status.lastError?.kind === "uninitialized"
+          ) {
             settingsModal.open();
           } else if (status.lastError) {
             showToast(document, status.lastError.message, { isError: true, durationMs: 5000 });
           } else if (status.hasConflict) {
-            showToast(document, "コンフリクトが発生したグループを確認してください", {
-              isError: true,
-            });
+            void jumpToFirstConflictGroup().catch(handleError);
           }
           return;
         }

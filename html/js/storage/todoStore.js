@@ -13,15 +13,14 @@ import {
   serializeTask,
   serializeTaskDocument,
 } from "../domain/markdown.js";
+import { resolveConflictSection as resolveConflictSectionInDocument } from "../domain/merge.js";
 import {
   formatLocalDate,
   isValidDateString,
   isValidRepeatRule,
   splitRecurringTaskOnComplete,
 } from "../domain/recurrence.js";
-
-const META_KEY_MANIFEST = "manifest";
-const META_KEY_UI_STATE = "uiState";
+import { META_KEYS } from "./db.js";
 
 /**
  * Reorder an item within an array and return a new array.
@@ -113,7 +112,7 @@ export function createTodoStore(storage, options = {}) {
   }
 
   function persistUiState() {
-    return storage.putMeta(META_KEY_UI_STATE, {
+    return storage.putMeta(META_KEYS.UI_STATE, {
       selectedGroupId,
       lookaheadDays,
     });
@@ -122,13 +121,30 @@ export function createTodoStore(storage, options = {}) {
   function getState() {
     const selectedGroup = getSelectedGroup();
     const selectedDocument = selectedGroup ? parseTaskDocument(selectedGroup.markdown) : null;
-    const hasConflict = groups.some((group) =>
-      parseTaskDocument(group.markdown).sections.some((section) => section.type === "conflict"),
-    );
+    /** @type {string[]} */
+    const conflictGroupIds = [];
+    const groupSnapshots = groups.map((group) => {
+      const doc =
+        group === selectedGroup && selectedDocument
+          ? selectedDocument
+          : parseTaskDocument(group.markdown);
+      const groupHasConflict = doc.sections.some((section) => section.type === "conflict");
+      if (groupHasConflict) {
+        conflictGroupIds.push(group.id);
+      }
+      return {
+        ...group,
+        hasConflict: groupHasConflict,
+      };
+    });
+    const selectedGroupSnapshot = selectedGroup
+      ? groupSnapshots.find((group) => group.id === selectedGroup.id) ?? null
+      : null;
+
     return {
-      groups: groups.map((group) => ({ ...group })),
+      groups: groupSnapshots,
       selectedGroupId: selectedGroup ? selectedGroup.id : null,
-      selectedGroup: selectedGroup ? { ...selectedGroup } : null,
+      selectedGroup: selectedGroupSnapshot,
       selectedDocument,
       manifestMeta: {
         ...manifestMeta,
@@ -137,7 +153,8 @@ export function createTodoStore(storage, options = {}) {
       lookaheadDays,
       pendingArchiveCount,
       pendingAssetCount,
-      hasConflict,
+      conflictGroupIds,
+      hasConflict: conflictGroupIds.length > 0,
       dirtyCount: getDirtyCount(),
     };
   }
@@ -209,7 +226,8 @@ export function createTodoStore(storage, options = {}) {
      */
     async reloadFromStorage() {
       const storedGroups = await storage.getAllGroups();
-      const storedManifest = await storage.getMeta(META_KEY_MANIFEST);
+      const storedManifest = await storage.getMeta(META_KEYS.MANIFEST);
+      const storedUiState = await storage.getMeta(META_KEYS.UI_STATE);
       const storedArchiveQueue = await storage.getAllArchiveQueue();
 
       if (storedGroups.length > 0) {
@@ -229,7 +247,11 @@ export function createTodoStore(storage, options = {}) {
       await refreshPendingAssetCount();
 
       if (!selectedGroupId || !groups.some((group) => group.id === selectedGroupId)) {
-        selectedGroupId = groups[0]?.id ?? null;
+        const persistedSelectedId = storedUiState?.selectedGroupId;
+        selectedGroupId =
+          persistedSelectedId && groups.some((group) => group.id === persistedSelectedId)
+            ? persistedSelectedId
+            : groups[0]?.id ?? null;
         await persistUiState();
       }
 
@@ -268,8 +290,8 @@ export function createTodoStore(storage, options = {}) {
      */
     async init() {
       const storedGroups = await storage.getAllGroups();
-      const storedManifest = await storage.getMeta(META_KEY_MANIFEST);
-      const storedUiState = await storage.getMeta(META_KEY_UI_STATE);
+      const storedManifest = await storage.getMeta(META_KEYS.MANIFEST);
+      const storedUiState = await storage.getMeta(META_KEYS.UI_STATE);
       const storedArchiveQueue = await storage.getAllArchiveQueue();
 
       pendingArchiveCount = storedArchiveQueue.length;
@@ -306,7 +328,7 @@ export function createTodoStore(storage, options = {}) {
         selectedGroupId = groups[0].id;
 
         await storage.putGroups(groups);
-        await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+        await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
         await persistUiState();
       } else {
         groups = storedGroups;
@@ -401,7 +423,7 @@ export function createTodoStore(storage, options = {}) {
       selectedGroupId = record.id;
 
       await storage.putGroup(record);
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       await persistUiState();
       emit({ localMutation: true });
       return { ...record };
@@ -434,7 +456,7 @@ export function createTodoStore(storage, options = {}) {
       manifestMeta.dirty = true;
 
       await storage.putGroup(group);
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       emit({ localMutation: true });
     },
 
@@ -455,7 +477,7 @@ export function createTodoStore(storage, options = {}) {
       manifestMeta.dirty = true;
 
       await storage.putGroups(groups);
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       emit({ localMutation: true });
     },
 
@@ -483,7 +505,7 @@ export function createTodoStore(storage, options = {}) {
 
       await storage.deleteGroup(groupId);
       await storage.putGroups(groups);
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       await persistUiState();
       emit({ localMutation: true });
     },
@@ -618,6 +640,37 @@ export function createTodoStore(storage, options = {}) {
       await storage.putGroup(group);
       emit({ localMutation: true });
       return true;
+    },
+
+    /**
+     * Resolve a conflict section by removing its `## ` heading and merging remaining tasks
+     * into the group's primary section (spec 4 and 7.1).
+     * @param {string} groupId
+     * @param {number} sectionIndex
+     * @returns {Promise<{ resolved: boolean, mergedTaskCount: number }>}
+     */
+    async resolveConflictSection(groupId, sectionIndex) {
+      const group = requireGroup(groupId);
+      const doc = parseTaskDocument(group.markdown);
+      if (!doc.title) {
+        doc.title = group.name;
+      }
+
+      const target = doc.sections[sectionIndex];
+      if (!target || target.type !== "conflict") {
+        return { resolved: false, mergedTaskCount: 0 };
+      }
+
+      const mergedTaskCount = target.tasks.length;
+      const resolvedDoc = resolveConflictSectionInDocument(doc, sectionIndex);
+      group.markdown = serializeTaskDocument(resolvedDoc);
+      group.dirty = true;
+      group.updatedAt = now();
+
+      await storage.putGroup(group);
+      emit({ localMutation: true });
+
+      return { resolved: true, mergedTaskCount };
     },
 
     /**
@@ -959,7 +1012,7 @@ export function createTodoStore(storage, options = {}) {
       }
 
       await storage.putGroups(groups);
-      await storage.putMeta(META_KEY_MANIFEST, manifestMeta);
+      await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       await persistUiState();
       emit();
     },

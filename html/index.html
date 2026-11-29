@@ -71,6 +71,7 @@
           <div class="group-header-title">
             <h2 id="current-group-name" class="group-name">インボックス</h2>
             <span id="current-group-id" class="group-id-badge">ID: ---</span>
+            <span id="current-group-conflict-badge" class="conflict-badge" hidden>⚠️ コンフリクト発生中</span>
           </div>
           <button
             id="archive-completed-btn"
@@ -78,6 +79,27 @@
             type="button"
             hidden
           >完了済みを整理</button>
+        </section>
+
+        <section id="initial-error-panel" class="initial-error-panel" hidden aria-live="polite">
+          <h3 class="dialog-title">⚠️ リモートデータの読み込みに失敗しました</h3>
+          <p id="initial-error-summary" class="error-summary-text"></p>
+          <pre id="initial-error-detail" class="error-detail-box"></pre>
+          <p class="dialog-description">
+            GitHub 上の <code>groups.json</code> を修正したあと、「修正したので再同期する」を押してください。
+          </p>
+          <div class="initial-error-actions">
+            <a
+              id="initial-error-edit-link"
+              class="text-btn external-link-btn"
+              target="_blank"
+              rel="noopener noreferrer"
+            >GitHub で groups.json を編集 ↗</a>
+            <button id="initial-error-resync-btn" class="text-btn primary-btn" type="button">
+              修正したので再同期する
+            </button>
+            <button id="initial-error-settings-btn" class="text-btn" type="button">同期設定を開く</button>
+          </div>
         </section>
 
         <form id="add-task-form" class="add-task-form" aria-label="タスクを追加">
@@ -260,6 +282,29 @@
       <div class="dialog-actions">
         <button id="bootstrap-cancel-btn" class="text-btn" type="button">キャンセル</button>
         <button id="bootstrap-confirm-btn" class="text-btn primary-btn" type="button">初期化する</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="groups-error-dialog" class="app-dialog fallback-dialog">
+    <div class="dialog-form">
+      <h3 class="dialog-title">🔴 groups.json の形式エラー</h3>
+      <p id="groups-error-summary" class="error-summary-text"></p>
+      <pre id="groups-error-detail" class="error-detail-box"></pre>
+      <p id="groups-error-cache-note" class="dialog-description"></p>
+      <div class="fallback-link-row">
+        <a
+          id="groups-error-edit-link"
+          class="text-btn external-link-btn"
+          target="_blank"
+          rel="noopener noreferrer"
+        >GitHub で groups.json を編集 ↗</a>
+      </div>
+      <div class="dialog-actions">
+        <button id="groups-error-close-btn" class="text-btn" type="button">閉じる</button>
+        <button id="groups-error-resync-btn" class="text-btn primary-btn" type="button">
+          修正したので再同期する
+        </button>
       </div>
     </div>
   </dialog>

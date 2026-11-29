@@ -10,6 +10,12 @@ export const STORES = Object.freeze({
   SYNC_META: "syncMeta",
 });
 
+export const META_KEYS = Object.freeze({
+  MANIFEST: "manifest",
+  UI_STATE: "uiState",
+  SYNC_STATE: "syncState",
+});
+
 /**
  * Wrap an IDBRequest in a Promise.
  * @template T
