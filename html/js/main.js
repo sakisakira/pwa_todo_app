@@ -13,7 +13,7 @@ import { initQrHandoverModal } from "./ui/qrHandoverModal.js";
 import { initSettingsModal } from "./ui/settingsModal.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "0.9.0";
+export const APP_VERSION = "1.0.0";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -194,15 +194,51 @@ function updateSyncHeaderControls(doc, status) {
 }
 
 /**
- * Register the relative Service Worker when running in a secure browser context.
+ * Register the relative Service Worker and listen for waiting updates when running in a secure context.
  * @param {Navigator} nav
+ * @param {{ onUpdateAvailable?: (applyUpdate: () => void) => void }} [options={}]
  */
-export async function registerServiceWorker(nav) {
+export async function registerServiceWorker(nav, options = {}) {
   if (!nav || !("serviceWorker" in nav)) {
     return null;
   }
   try {
-    return await nav.serviceWorker.register("./sw.js", { scope: "./" });
+    let updateRequested = false;
+    nav.serviceWorker.addEventListener("controllerchange", () => {
+      if (updateRequested && typeof window !== "undefined") {
+        window.location.reload();
+      }
+    });
+
+    const registration = await nav.serviceWorker.register("./sw.js", { scope: "./" });
+
+    const notifyWaiting = (waitingWorker) => {
+      if (!waitingWorker || !nav.serviceWorker.controller) {
+        return;
+      }
+      options.onUpdateAvailable?.(() => {
+        updateRequested = true;
+        waitingWorker.postMessage({ type: "SKIP_WAITING" });
+      });
+    };
+
+    if (registration.waiting) {
+      notifyWaiting(registration.waiting);
+    }
+
+    registration.addEventListener("updatefound", () => {
+      const installing = registration.installing;
+      if (!installing) {
+        return;
+      }
+      installing.addEventListener("statechange", () => {
+        if (installing.state === "installed" && nav.serviceWorker.controller) {
+          notifyWaiting(registration.waiting ?? installing);
+        }
+      });
+    });
+
+    return registration;
   } catch (error) {
     // Keep startup resilient when served from unsupported contexts (e.g. file://).
     console.warn("Service Worker registration skipped:", error);
@@ -219,6 +255,7 @@ export async function bootApp() {
   }
 
   const mobileNav = initMobileNavigation(document);
+  const bannerManager = createBannerManager(document);
   const handleError = (error) => {
     console.error("Application error:", error);
     const message = error instanceof Error ? error.message : String(error);
@@ -229,7 +266,6 @@ export async function bootApp() {
     const storageAdapter = await createIndexedDbAdapter();
     const store = createTodoStore(storageAdapter);
     const blobUrlManager = createBlobUrlManager();
-    const bannerManager = createBannerManager(document);
 
     let settingsModal = { open() {}, applyImportedSettings() {} };
     let fallbackModal = {
@@ -449,7 +485,16 @@ export async function bootApp() {
 
   if (typeof window !== "undefined" && typeof navigator !== "undefined") {
     window.addEventListener("load", () => {
-      void registerServiceWorker(navigator);
+      void registerServiceWorker(navigator, {
+        onUpdateAvailable: (applyUpdate) => {
+          bannerManager.set("sw-update", {
+            level: "warning",
+            text: "🔄 アプリの新しいバージョンが利用可能です。",
+            actionLabel: "更新する",
+            onAction: applyUpdate,
+          });
+        },
+      });
     });
   }
 }
