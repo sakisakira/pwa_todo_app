@@ -657,3 +657,59 @@ test("syncScheduler.delayPendingPush postpones an active debounce timer without 
   assert.deepEqual(triggered, ["local_edit"]);
   scheduler.stop();
 });
+
+test("syncEngine precaches remote active task images during sync so folded images work offline", async () => {
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xaa, 0xbb, 0xcc]);
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 2,
+        groups: [{ id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" }],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": [
+      "# インボックス",
+      "",
+      "- [ ] ランチ写真を確認",
+      "  - ![ランチ](../assets/20261205_lunch1.jpg)",
+      "  - ![存在しない画像](../assets/20261205_missing.jpg)",
+      "",
+    ].join("\n"),
+    "assets/20261205_lunch1.jpg": jpegBytes,
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let online = true;
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: remote.fetchFn }),
+    isOnline: () => online,
+  });
+
+  const firstRes = await engine.syncNow("startup");
+  assert.equal(firstRes.outcome, "synced");
+
+  // Remote image should already be cached in IndexedDB before going offline.
+  online = false;
+  const cachedBlob = await store.getAssetBlob("20261205_lunch1.jpg");
+  assert.ok(cachedBlob instanceof Blob);
+  assert.deepEqual(new Uint8Array(await cachedBlob.arrayBuffer()), jpegBytes);
+  const requestsAfterFirstSync = remote.getFileGetRequests();
+  // 1 for groups.json + 1 for tasks/0001_inbox.md + 1 for existing remote asset (missing link skipped via treeMap).
+  assert.equal(requestsAfterFirstSync, 3);
+
+  // Returning online with no remote changes must not re-fetch cached or known-missing assets.
+  online = true;
+  const secondRes = await engine.syncNow("manual");
+  assert.equal(secondRes.outcome, "not_modified");
+  const cachedAfterSecond = await store.getAssetBlob("20261205_lunch1.jpg");
+  assert.ok(cachedAfterSecond instanceof Blob);
+  assert.equal(remote.getFileGetRequests(), requestsAfterFirstSync);
+});
