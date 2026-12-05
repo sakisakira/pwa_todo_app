@@ -514,3 +514,146 @@ test("syncScheduler debounces edits, enforces 30s visibility cooldown, and stops
   scheduler.stop();
   assert.equal(scheduler.isPollingActive(), false);
 });
+
+test("syncEngine preserves a second rapid edit added while the first PUT is in flight (CAS race guard)", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": serializeGroupsJson(createInitialGroupsData()),
+    "tasks/0001_inbox.md": "# インボックス\n\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let putCount = 0;
+  let injectedSecondEdit = false;
+
+  const racingFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    const method = init.method ?? "GET";
+    if (method === "PUT" && urlStr.includes("/contents/tasks/0001_inbox.md")) {
+      putCount += 1;
+      if (putCount === 1 && !injectedSecondEdit) {
+        injectedSecondEdit = true;
+        // Simulate the user submitting a 2nd item while the 1st PUT is still in flight.
+        await store.addTask("0001_inbox", { title: "2つ目の連続入力タスク" });
+      }
+    }
+    return remote.fetchFn(url, init);
+  };
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: racingFetch }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  await store.addTask("0001_inbox", { title: "1つ目のタスク" });
+  const result = await engine.syncNow("local_edit");
+
+  assert.equal(result.outcome, "synced");
+  assert.equal(putCount, 2);
+  assert.equal(engine.getStatus().state, "synced");
+
+  const finalRemote = remote.readFileText("tasks/0001_inbox.md") ?? "";
+  assert.match(finalRemote, /- \[ \] 1つ目のタスク/);
+  assert.match(finalRemote, /- \[ \] 2つ目の連続入力タスク/);
+  assert.doesNotMatch(finalRemote, /^## /m);
+
+  const localTasks = store.getState().selectedDocument?.sections[0].tasks ?? [];
+  assert.deepEqual(
+    localTasks.map((t) => t.title),
+    ["1つ目のタスク", "2つ目の連続入力タスク"],
+  );
+});
+
+test("syncEngine preserves local edits arriving while a remote Pull GET is in flight", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": serializeGroupsJson(createInitialGroupsData()),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] ベース\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let injectedDuringPull = false;
+  let interceptPull = false;
+
+  const racingFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    const method = init.method ?? "GET";
+    if (
+      interceptPull &&
+      method === "GET" &&
+      urlStr.includes("/contents/tasks/0001_inbox.md") &&
+      !injectedDuringPull
+    ) {
+      injectedDuringPull = true;
+      await store.addTask("0001_inbox", { title: "Pull中に追加したローカルタスク" });
+    }
+    return remote.fetchFn(url, init);
+  };
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: racingFetch }),
+    isOnline: () => true,
+    nowDate: () => new Date("2026-12-05T09:30:00+09:00"),
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Remote changes while local is clean, then user edits mid-GET during pull.
+  remote.setFileText(
+    "tasks/0001_inbox.md",
+    "# インボックス\n\n- [ ] ベース\n- [ ] リモート側の新規タスク\n",
+  );
+  interceptPull = true;
+  await engine.syncNow("poll");
+
+  const finalRemote = remote.readFileText("tasks/0001_inbox.md") ?? "";
+  assert.match(finalRemote, /- \[ \] リモート側の新規タスク/);
+  assert.match(finalRemote, /- \[ \] Pull中に追加したローカルタスク/);
+});
+
+test("syncScheduler.delayPendingPush postpones an active debounce timer without starting one when idle", async () => {
+  /** @type {string[]} */
+  const triggered = [];
+  const mockEngine = {
+    syncNow: async (reason) => {
+      triggered.push(reason);
+    },
+    getStatus: () => ({ lastSyncFinishedMs: 0, isSyncing: false }),
+    notifyStatusChanged: () => {},
+  };
+
+  const scheduler = createSyncScheduler({
+    syncEngine: mockEngine,
+    debounceMs: 40,
+  });
+
+  // Calling delayPendingPush while idle must not schedule any sync.
+  scheduler.delayPendingPush();
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.deepEqual(triggered, []);
+
+  // Calling delayPendingPush while debouncing pushes the fire time back.
+  scheduler.scheduleDebouncedPush();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  scheduler.delayPendingPush();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(triggered, []);
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(triggered, ["local_edit"]);
+  scheduler.stop();
+});

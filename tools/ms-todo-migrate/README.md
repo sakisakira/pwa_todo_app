@@ -54,6 +54,16 @@ node tools/ms-todo-migrate/convert_to_app_format.mjs --in tmp/ms_todo_dump.json 
 - `--preserve-default-name`: 既定リストの表示名（「タスク」等）をそのまま使う（未指定時は `インボックス`）
 
 ### 4. 確認して Private データリポジトリへ反映する
-1. `tmp/ms_todo_converted/migration_report.md` を開き、未対応の繰り返し設定・退避されたタスクメモ・非 JPEG 添付ファイルの有無を確認します。
+1. `tmp/ms_todo_converted/migration_report.md` を開き、移行件数・未対応の繰り返し設定・非 JPEG 添付ファイルの有無を確認します（タスクメモは仕様 v2.5 の `  > ` 形式で Markdown へ直接反映済みです）。
 2. `tmp/ms_todo_converted/` のうち **`groups.json`**, **`tasks/`**, **`archive/`**, **`assets/`** を、ご自身のデータ保存用 Private リポジトリへコピーしてコミット＆ Push します（`migration_report.md` と `attachments_unconverted/` は確認用のためコピー不要です）。
 3. ToDo アプリ右上の `↻`（手動同期）を押すと、移行したグループとタスクが一括で取り込まれます。
+
+---
+
+## 既知の仕様・注意点
+
+- **過去の完了済みタスクも含まれる点**:
+  - `fetch_ms_todo.mjs` は Microsoft To Do 上に残っている過去の完了済みタスクもすべて取得します。既定の変換では年別の `archive/{id}_{year}.md` へ振り分けられますが、過去の完了履歴を移行したくない場合は、Private リポジトリへコピーする際に `archive/` をコピーしない（または不要ファイルを削除する）運用にしてください。
+  - また、未完了タスク配下の完了済みサブタスク（チェックリスト項目）はそのまま `tasks/*.md` に残ります。
+- **タスク・サブタスクの並び順について**:
+  - Microsoft Graph API は Microsoft To Do アプリ画面上の手動ドラッグ並び順をそのまま返す仕様になっていないため、移行後のリスト・タスク・サブタスクの順序が MS To Do 上の見た目と異なる場合があります。移行後、必要に応じてアプリ上で `≡` ドラッグ等により並び替えてください。

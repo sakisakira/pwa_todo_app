@@ -364,8 +364,12 @@ export function createSyncEngine(deps) {
       }
 
       const timestampIso = nowDate().toISOString();
+      // Re-read current groups before persisting manifest reconciliation so edits
+      // made during the groups.json GET request are never overwritten.
+      const freshGroupsBeforeReconcile = await storage.getAllGroups();
+      const freshById = new Map(freshGroupsBeforeReconcile.map((g) => [g.id, g]));
       const reconciledGroups = finalManifestData.groups.map((entry, index) => {
-        const existing = localById.get(entry.id);
+        const existing = freshById.get(entry.id) ?? localById.get(entry.id);
         if (existing) {
           return {
             ...existing,
@@ -422,25 +426,93 @@ export function createSyncEngine(deps) {
       });
     }
 
-    // Step 3-2 (Sequential): Pull & Push task Markdown files (tasks/*.md).
+    /**
+     * Persist a synchronized group result with a CAS check so local edits arriving
+     * mid-request are never clobbered by stale snapshots.
+     * @param {{
+     *   group: { id: string, markdown: string, sha: string | null, dirty: boolean, isNew: boolean, renamed: boolean, updatedAt: string },
+     *   snapshotMarkdown: string,
+     *   nextMarkdown: string,
+     *   nextSha: string,
+     *   advanceShaOnRace?: boolean,
+     *   rejectIfDirty?: boolean,
+     *   clearFlags?: boolean
+     * }} params
+     */
+    async function commitGroupSyncResult({
+      group,
+      snapshotMarkdown,
+      nextMarkdown,
+      nextSha,
+      advanceShaOnRace = false,
+      rejectIfDirty = false,
+      clearFlags = true,
+    }) {
+      const latest = await storage.getGroup(group.id);
+      if (!latest) {
+        resyncRequested = true;
+        return;
+      }
+
+      const localChanged =
+        latest.markdown !== snapshotMarkdown || (rejectIfDirty && Boolean(latest.dirty));
+      if (localChanged) {
+        if (advanceShaOnRace) {
+          // Concurrent local edit arrived while PUT was in flight: keep latest Markdown,
+          // advance base SHA to the commit we just pushed, and queue one follow-up push.
+          await storage.putGroup({
+            ...latest,
+            sha: nextSha,
+            dirty: true,
+            isNew: false,
+          });
+        }
+        resyncRequested = true;
+        return;
+      }
+
+      const timestamp = nowDate().toISOString();
+      group.markdown = nextMarkdown;
+      group.sha = nextSha;
+      group.updatedAt = timestamp;
+      if (clearFlags) {
+        group.dirty = false;
+        group.isNew = false;
+        group.renamed = false;
+      }
+
+      await storage.putGroup({
+        ...latest,
+        markdown: nextMarkdown,
+        sha: nextSha,
+        updatedAt: timestamp,
+        ...(clearFlags ? { dirty: false, isNew: false, renamed: false } : {}),
+      });
+    }
+
+    // Step 3-2 (Sequential): Pull & Push task Markdown files (tasks/*.md) with CAS guards
+    // so local edits arriving mid-request are never clobbered by stale snapshots.
     for (let i = 0; i < localGroups.length; i += 1) {
       const group = localGroups[i];
       const remoteSha = treeMap.get(group.file) ?? null;
 
       if (group.dirty || group.isNew) {
+        const snapshotMarkdown = group.markdown;
         if (remoteSha === null || remoteSha === group.sha) {
           const action = remoteSha ? "update" : "create";
-          const putRes = await client.putFileText(group.file, group.markdown, {
+          const putRes = await client.putFileText(group.file, snapshotMarkdown, {
             message: `sync: ${action} ${group.file} (${group.name})`,
             sha: remoteSha,
           });
-          group.sha = putRes.sha;
-          group.dirty = false;
-          group.isNew = false;
-          group.renamed = false;
-          group.updatedAt = nowDate().toISOString();
-          await storage.putGroup(group);
           didPush = true;
+
+          await commitGroupSyncResult({
+            group,
+            snapshotMarkdown,
+            nextMarkdown: snapshotMarkdown,
+            nextSha: putRes.sha,
+            advanceShaOnRace: true,
+          });
         } else {
           // Base SHA mismatch -> pull remote latest and perform non-destructive merge (spec 7.1).
           const remoteFile = await client.getFileText(group.file);
@@ -449,43 +521,41 @@ export function createSyncEngine(deps) {
 
           const merged = mergeConflictedMarkdown(
             remoteMarkdown,
-            group.markdown,
+            snapshotMarkdown,
             formatLocalDateTime(nowDate()),
           );
 
+          let nextSha = remoteCurrentSha;
           if (merged.hasConflict) {
             detectedConflict = true;
             const putRes = await client.putFileText(group.file, merged.markdown, {
               message: `conflict: merge ${group.file} (${group.name})`,
               sha: remoteCurrentSha,
             });
-            group.markdown = merged.markdown;
-            group.sha = putRes.sha;
-            group.dirty = false;
-            group.isNew = false;
-            group.renamed = false;
-            group.updatedAt = nowDate().toISOString();
-            await storage.putGroup(group);
             didPush = true;
-          } else {
-            // Identical content -> adopt remote cleanly without pushing a redundant commit.
-            group.markdown = merged.markdown;
-            group.sha = remoteCurrentSha;
-            group.dirty = false;
-            group.isNew = false;
-            group.renamed = false;
-            group.updatedAt = nowDate().toISOString();
-            await storage.putGroup(group);
+            nextSha = putRes.sha;
           }
+
+          await commitGroupSyncResult({
+            group,
+            snapshotMarkdown,
+            nextMarkdown: merged.markdown,
+            nextSha,
+          });
         }
       } else if (remoteSha !== null && remoteSha !== group.sha) {
-        // Remote changed while local is clean -> Pull and overwrite local cache.
+        // Remote changed while local is clean -> Pull and overwrite local cache unless edited mid-pull.
+        const snapshotMarkdown = group.markdown;
         const remoteFile = await client.getFileText(group.file);
         if (remoteFile) {
-          group.markdown = remoteFile.content;
-          group.sha = remoteFile.sha;
-          group.updatedAt = nowDate().toISOString();
-          await storage.putGroup(group);
+          await commitGroupSyncResult({
+            group,
+            snapshotMarkdown,
+            nextMarkdown: remoteFile.content,
+            nextSha: remoteFile.sha,
+            rejectIfDirty: true,
+            clearFlags: false,
+          });
         }
       }
     }
@@ -513,14 +583,27 @@ export function createSyncEngine(deps) {
         message: "sync: update groups.json",
         sha: latestGroupsSha,
       });
+      didPush = true;
+
+      const latestManifest = await storage.getMeta(META_KEYS.MANIFEST);
+      const pushedDeletedSet = new Set(deletedGroupIds);
+      const remainingDeletedIds = Array.isArray(latestManifest?.deletedGroupIds)
+        ? latestManifest.deletedGroupIds.filter((id) => !pushedDeletedSet.has(id))
+        : [];
+      const manifestChangedMidPush =
+        Boolean(latestManifest) &&
+        (latestManifest.nextId !== manifestMeta.nextId || remainingDeletedIds.length > 0);
+
       manifestMeta = {
-        nextId: manifestMeta.nextId,
+        nextId: latestManifest?.nextId ?? manifestMeta.nextId,
         sha: putRes.sha,
-        dirty: false,
-        deletedGroupIds: [],
+        dirty: manifestChangedMidPush,
+        deletedGroupIds: remainingDeletedIds,
       };
       await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
-      didPush = true;
+      if (manifestChangedMidPush) {
+        resyncRequested = true;
+      }
     }
 
     // Step 3-4 (Sequential): Append pending archiveQueue entries to archive/{id}_{year}.md.
