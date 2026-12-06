@@ -17,3 +17,4 @@
 - 両ファイルのディレクトリ構成図にも `README.md` / `README_ja.md` を反映した。
 - 英語版 `README.md` に登場する日本語 UI ラベル（`## ⚠️ 競合した変更`, `🖼 画像 (N)`, `カメラを起動してスキャン` 等）をすべて「実 UI 表記＋英語訳」の形式へ統一した。
 - 日英両 README に、PWA の「ホーム画面に追加」（および PC インストール）でネイティブアプリのように使える点と、アーカイブ済みタスクは Git 上の Markdown を手動で `tasks/` へ戻して復活させる設計である旨を追記した。
+- 実地検証で迷いやすかった GitHub Pages 設定手順（`Static HTML` 等の Configure ボタン不要、Settings 左メニューではなくリポジトリ上部の `Actions` タブから `Deploy PWA to GitHub Pages` → `Run workflow` を実行する旨）を日英両 README の Step 1 へ補足した。

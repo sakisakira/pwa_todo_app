@@ -46,8 +46,8 @@
 
 #### 方法 A: このリポジトリを Fork して GitHub Pages で自動公開（おすすめ）
 1. このリポジトリを自分の GitHub アカウントへ **Fork** します。
-2. Fork 先リポジトリの **Settings → Pages** を開き、**Build and deployment → Source** で **`GitHub Actions`** を選択します。
-3. **Actions** タブから `Deploy PWA to GitHub Pages` ワークフローを実行（または `html/` 配下を変更して Push）すると、`https://<あなたのユーザー名>.github.io/<リポジトリ名>/` でアプリが公開されます。
+2. Fork 先リポジトリの **Settings → Pages** を開き、**Build and deployment → Source** で **`GitHub Actions`** を選択します（下に表示される `Static HTML` 等の **Configure** ボタンは押さなくて OK です。専用ワークフロー `.github/workflows/pages.yml` がすでに同梱されています）。
+3. リポジトリ**上部の `Actions` タブ**（Settings 画面の左メニューではなくページ上部のタブ。初回 Fork 時はワークフロー有効化ボタンを押してください）を開き、左一覧から **`Deploy PWA to GitHub Pages`** → **`Run workflow`** を実行（または `html/` 配下を変更して Push）すると、`https://<あなたのユーザー名>.github.io/<リポジトリ名>/` でアプリが公開されます。
 
 #### 方法 B: 既存の GitHub Pages や任意の静的サーバーへ手動配置
 - `html/` フォルダの中身（`index.html`, `sw.js`, `manifest.webmanifest`, `css/`, `js/`, `icons/`）をそのままコピーして配置します。

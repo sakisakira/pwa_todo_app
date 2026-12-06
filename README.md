@@ -47,8 +47,8 @@ The app frontend (static files) and your personal data (private GitHub repositor
 
 #### Option A: Fork & Auto-Deploy with GitHub Pages (Recommended)
 1. **Fork** this repository to your GitHub account.
-2. Open **Settings → Pages** in your fork and set **Build and deployment → Source** to **`GitHub Actions`**.
-3. Run the `Deploy PWA to GitHub Pages` workflow from the **Actions** tab (or push a change under `html/`). Your app will be live at `https://<your-username>.github.io/<repo-name>/`.
+2. Open **Settings → Pages** in your fork and set **Build and deployment → Source** to **`GitHub Actions`** (no need to click **Configure** on `Static HTML` or other suggested templates — `.github/workflows/pages.yml` is already included).
+3. Open the **top `Actions` tab** of your repository (not `Actions` in the left Settings sidebar; on a fresh fork, click the button to enable workflows first), select **`Deploy PWA to GitHub Pages`** in the left list, and click **`Run workflow`** (or push a change under `html/`). Your app will be live at `https://<your-username>.github.io/<repo-name>/`.
 
 #### Option B: Copy `html/` to Any Existing Static Host / Subdirectory
 - Copy the contents of `html/` (`index.html`, `sw.js`, `manifest.webmanifest`, `css/`, `js/`, `icons/`) to your static server or GitHub Pages subdirectory (e.g., `/todo/`).
