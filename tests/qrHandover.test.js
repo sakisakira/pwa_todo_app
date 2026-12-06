@@ -15,12 +15,12 @@ import {
 } from "../html/js/ui/qrHandoverModal.js";
 
 const SAMPLE_REALISTIC_PAT =
-  "github_pat_11AAABBB0123456789abcd_EFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz1234";
+  "dummy_pat_11AAABBB0123456789abcd_EFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz12345";
 
 test("serializeHandoverPayload and parseHandoverPayload round-trip valid settings cleanly", () => {
   const withExpiry = serializeHandoverPayload({
-    owner: "  sakira ",
-    repo: "private_todo_data",
+    owner: "  example-user ",
+    repo: "my-todo-data",
     branch: "main",
     pat: SAMPLE_REALISTIC_PAT,
     patExpiresAt: "2027-02-28",
@@ -32,15 +32,15 @@ test("serializeHandoverPayload and parseHandoverPayload round-trip valid setting
 
   const parsedObj = JSON.parse(withExpiry.json);
   assert.equal(parsedObj.v, HANDOVER_SCHEMA_VERSION);
-  assert.equal(parsedObj.owner, "sakira");
+  assert.equal(parsedObj.owner, "example-user");
   assert.equal(parsedObj.patExpiresAt, "2027-02-28");
 
   const parsed = parseHandoverPayload(withExpiry.json);
   assert.equal(parsed.ok, true);
   if (parsed.ok) {
     assert.deepEqual(parsed.settings, {
-      owner: "sakira",
-      repo: "private_todo_data",
+      owner: "example-user",
+      repo: "my-todo-data",
       branch: "main",
       pat: SAMPLE_REALISTIC_PAT,
       patExpiresAt: "2027-02-28",
@@ -49,7 +49,7 @@ test("serializeHandoverPayload and parseHandoverPayload round-trip valid setting
 
   // Optional patExpiresAt is omitted when empty and normalized back to "".
   const withoutExpiry = serializeHandoverPayload({
-    owner: "sakira",
+    owner: "example-user",
     repo: "todo-data",
     branch: "main",
     pat: SAMPLE_REALISTIC_PAT,
@@ -68,7 +68,7 @@ test("serializeHandoverPayload and parseHandoverPayload round-trip valid setting
   // Manual JSON paste without `v` field is also accepted when valid.
   const manualNoVersion = parseHandoverPayload(
     JSON.stringify({
-      owner: "sakira",
+      owner: "example-user",
       repo: "todo-data",
       branch: "main",
       pat: "github_pat_manual_test",
@@ -85,7 +85,7 @@ test("parseHandoverPayload rejects invalid JSON, wrong schema versions, and malf
     parseHandoverPayload(
       JSON.stringify({
         v: 99,
-        owner: "sakira",
+        owner: "example-user",
         repo: "todo-data",
         branch: "main",
         pat: "github_pat_test",
@@ -97,7 +97,7 @@ test("parseHandoverPayload rejects invalid JSON, wrong schema versions, and malf
     parseHandoverPayload(
       JSON.stringify({
         v: 1,
-        owner: "sakira/bad",
+        owner: "example-user/bad",
         repo: "todo-data",
         branch: "main",
         pat: "github_pat_test",
@@ -109,7 +109,7 @@ test("parseHandoverPayload rejects invalid JSON, wrong schema versions, and malf
     parseHandoverPayload(
       JSON.stringify({
         v: 1,
-        owner: "sakira",
+        owner: "example-user",
         repo: "todo-data",
         branch: "main",
         pat: "github_pat with spaces",
@@ -121,7 +121,7 @@ test("parseHandoverPayload rejects invalid JSON, wrong schema versions, and malf
     parseHandoverPayload(
       JSON.stringify({
         v: 1,
-        owner: "sakira",
+        owner: "example-user",
         repo: "todo-data",
         branch: "main",
         pat: "github_pat_test",
@@ -134,8 +134,8 @@ test("parseHandoverPayload rejects invalid JSON, wrong schema versions, and malf
 
 test("vendored paulmillr/qr encodes realistic PAT handover JSON and decodes it back from RGBA pixels", () => {
   const input = {
-    owner: "sakisakira",
-    repo: "private_todo_data",
+    owner: "example-user",
+    repo: "my-todo-data",
     branch: "main",
     pat: SAMPLE_REALISTIC_PAT,
     patExpiresAt: "2027-05-01",

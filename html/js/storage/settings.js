@@ -2,7 +2,7 @@
 
 import { isValidDateString, parseDateParts } from "../domain/recurrence.js";
 
-export const SETTINGS_STORAGE_KEY = "wpa-todo-app:github-settings";
+export const SETTINGS_STORAGE_KEY = "pwa-todo-app:github-settings";
 const MS_PER_DAY = 86_400_000;
 const PAT_WARNING_DAYS = 7;
 const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;

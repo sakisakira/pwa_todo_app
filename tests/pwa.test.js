@@ -207,14 +207,14 @@ test("Service Worker cleans old caches, handles SKIP_WAITING, and strictly bypas
   const harness = await loadServiceWorkerHarness(scope);
 
   // Seed an old app cache and an unrelated cache.
-  harness.cacheBuckets.set("wpa-todo-app-v0.9.0", new Map());
+  harness.cacheBuckets.set("pwa-todo-app-v0.9.0", new Map());
   harness.cacheBuckets.set("unrelated-other-app-v1", new Map());
 
   await harness.dispatchInstall();
   await harness.dispatchActivate();
 
-  assert.equal(harness.cacheBuckets.has(`wpa-todo-app-v${APP_VERSION}`), true);
-  assert.equal(harness.cacheBuckets.has("wpa-todo-app-v0.9.0"), false);
+  assert.equal(harness.cacheBuckets.has(`pwa-todo-app-v${APP_VERSION}`), true);
+  assert.equal(harness.cacheBuckets.has("pwa-todo-app-v0.9.0"), false);
   assert.equal(harness.cacheBuckets.has("unrelated-other-app-v1"), true);
   assert.equal(harness.wasClientsClaimed(), true);
 
@@ -223,7 +223,7 @@ test("Service Worker cleans old caches, handles SKIP_WAITING, and strictly bypas
 
   // Cross-origin GitHub API request must NOT be intercepted.
   const githubApiFetch = await harness.dispatchFetch({
-    url: "https://api.github.com/repos/sakira/todo-data/contents/groups.json",
+    url: "https://api.github.com/repos/example-user/todo-data/contents/groups.json",
     method: "GET",
     mode: "cors",
   });
@@ -384,7 +384,7 @@ test("end-to-end offline workflow (add, recurring split, image attach, archive) 
     storage,
     store,
     getSettings: () => ({
-      owner: "sakira",
+      owner: "example-user",
       repo: "todo-data",
       branch: "main",
       pat: "github_pat_e2e",

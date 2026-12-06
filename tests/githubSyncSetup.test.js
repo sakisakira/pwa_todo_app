@@ -77,7 +77,7 @@ test("GitHub settings save, load, validate, and clear cleanly in localStorage", 
   assert.equal(badOwner.ok, false);
 
   const badRepoDots = validateGitHubSettings({
-    owner: "sakira",
+    owner: "example-user",
     repo: "..",
     branch: "main",
     pat: "github_pat_123",
@@ -85,7 +85,7 @@ test("GitHub settings save, load, validate, and clear cleanly in localStorage", 
   assert.equal(badRepoDots.ok, false);
 
   const badPatNonAscii = validateGitHubSettings({
-    owner: "sakira",
+    owner: "example-user",
     repo: "my-todo-data",
     branch: "main",
     pat: "github_pat_全角\n混入",
@@ -93,7 +93,7 @@ test("GitHub settings save, load, validate, and clear cleanly in localStorage", 
   assert.equal(badPatNonAscii.ok, false);
 
   const badDate = validateGitHubSettings({
-    owner: "sakira",
+    owner: "example-user",
     repo: "my-todo-data",
     branch: "main",
     pat: "github_pat_123",
@@ -102,7 +102,7 @@ test("GitHub settings save, load, validate, and clear cleanly in localStorage", 
   assert.equal(badDate.ok, false);
 
   const valid = validateGitHubSettings({
-    owner: " sakira ",
+    owner: " example-user ",
     repo: " my-todo-data ",
     branch: " main ",
     pat: " github_pat_secret ",
@@ -113,7 +113,7 @@ test("GitHub settings save, load, validate, and clear cleanly in localStorage", 
     saveGitHubSettings(valid.settings, storage);
     const loaded = loadGitHubSettings(storage);
     assert.deepEqual(loaded, {
-      owner: "sakira",
+      owner: "example-user",
       repo: "my-todo-data",
       branch: "main",
       pat: "github_pat_secret",
@@ -187,7 +187,7 @@ test("GitHub client handles 200, 304 ETag, 401 unauthorized, and 409 empty repos
   };
 
   const client = createGitHubStorageClient(
-    { owner: "sakira", repo: "todo-data", branch: "main", pat: "pat-token" },
+    { owner: "example-user", repo: "todo-data", branch: "main", pat: "pat-token" },
     { fetchFn: mockFetch },
   );
 
@@ -213,11 +213,11 @@ test("GitHub client handles 200, 304 ETag, 401 unauthorized, and 409 empty repos
 test("inspectRepositoryState detects empty repositories, README-only repositories, and initialized ones", async () => {
   const makeClient = (treeResponse) =>
     createGitHubStorageClient(
-      { owner: "sakira", repo: "todo-data", branch: "main", pat: "pat" },
+      { owner: "example-user", repo: "todo-data", branch: "main", pat: "pat" },
       {
         fetchFn: async (url) => {
-          if (String(url).endsWith("/repos/sakira/todo-data")) {
-            return jsonResponse(200, { full_name: "sakira/todo-data", private: true, default_branch: "main" });
+          if (String(url).endsWith("/repos/example-user/todo-data")) {
+            return jsonResponse(200, { full_name: "example-user/todo-data", private: true, default_branch: "main" });
           }
           return treeResponse;
         },
@@ -282,7 +282,7 @@ test("initializeRemoteRepository creates tasks/0001_inbox.md then groups.json se
   };
 
   const client = createGitHubStorageClient(
-    { owner: "sakira", repo: "todo-data", branch: "main", pat: "pat" },
+    { owner: "example-user", repo: "todo-data", branch: "main", pat: "pat" },
     { fetchFn: mockFetch },
   );
 

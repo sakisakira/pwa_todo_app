@@ -1,6 +1,6 @@
 // IndexedDB storage adapter (4 stores per spec 6.1) and in-memory adapter for unit tests.
 
-export const DB_NAME = "wpa-todo-app";
+export const DB_NAME = "pwa-todo-app";
 export const DB_VERSION = 1;
 
 export const STORES = Object.freeze({

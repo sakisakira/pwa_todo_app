@@ -17,7 +17,7 @@ import { computeSyncStatus, createSyncEngine } from "../html/js/sync/syncEngine.
 import { createSyncScheduler } from "../html/js/sync/syncScheduler.js";
 
 const TEST_SETTINGS = {
-  owner: "sakira",
+  owner: "example-user",
   repo: "todo-data",
   branch: "main",
   pat: "github_pat_test_token",

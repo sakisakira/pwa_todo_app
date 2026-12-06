@@ -15,7 +15,7 @@ import {
 } from "../html/js/ui/fallbackModal.js";
 
 const TEST_SETTINGS = {
-  owner: "sakira",
+  owner: "example-user",
   repo: "todo-data",
   branch: "main",
   pat: "github_pat_phase8_test",
@@ -334,8 +334,8 @@ test("malformed groups.json halts destructive sync, allows cached local editing,
 
 test("buildGitHubGroupsEditUrl builds safe encoded GitHub edit URLs", () => {
   assert.equal(
-    buildGitHubGroupsEditUrl({ owner: "sakira", repo: "private_todo_data", branch: "main" }),
-    "https://github.com/sakira/private_todo_data/edit/main/groups.json",
+    buildGitHubGroupsEditUrl({ owner: "example-user", repo: "my-todo-data", branch: "main" }),
+    "https://github.com/example-user/my-todo-data/edit/main/groups.json",
   );
   assert.equal(
     buildGitHubGroupsEditUrl({ owner: "my-org", repo: "my.repo", branch: "feature/v2 sync" }),
