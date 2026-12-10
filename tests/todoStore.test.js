@@ -74,9 +74,23 @@ test("todoStore handles task and subtask CRUD and reordering", async () => {
 
   await store.addTask("0001_inbox", { title: "タスク1", due: "2026-11-29" });
   await store.addTask("0001_inbox", { title: "タスク2" });
-  await store.reorderTask("0001_inbox", 0, 1, 0);
 
+  // Newly added tasks are prepended to the top of the main list.
   let tasks = store.getState().selectedDocument?.sections[0].tasks ?? [];
+  assert.deepEqual(
+    tasks.map((t) => t.title),
+    ["タスク2", "タスク1"],
+  );
+
+  // Reorder moves index 1 back to index 0, then back again.
+  await store.reorderTask("0001_inbox", 0, 1, 0);
+  tasks = store.getState().selectedDocument?.sections[0].tasks ?? [];
+  assert.deepEqual(
+    tasks.map((t) => t.title),
+    ["タスク1", "タスク2"],
+  );
+  await store.reorderTask("0001_inbox", 0, 1, 0);
+  tasks = store.getState().selectedDocument?.sections[0].tasks ?? [];
   assert.deepEqual(
     tasks.map((t) => t.title),
     ["タスク2", "タスク1"],

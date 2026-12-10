@@ -527,7 +527,8 @@ export function createTodoStore(storage, options = {}) {
 
       await mutateGroupDocument(groupId, (doc) => {
         const mainSection = ensureMainSection(doc);
-        mainSection.tasks.push({
+        // Prepend new tasks to the top so newly captured (typically higher-priority) items appear first.
+        mainSection.tasks.unshift({
           title: trimmedTitle,
           completed: false,
           due,

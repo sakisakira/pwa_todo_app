@@ -380,7 +380,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: var(--space-4) var(--space-4) 0;
+  padding: var(--space-4) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom));
   max-width: 960px;
 }
 
@@ -424,18 +424,11 @@
 }
 
 .add-task-form {
-  position: sticky;
-  bottom: 0;
-  z-index: 15;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-3) calc(var(--space-4) * -1) 0;
-  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
-  background-color: var(--color-surface);
-  border-top: 1px solid var(--color-border);
-  box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.06);
+  margin-bottom: var(--space-3);
 }
 
 .task-due-toggle-btn.is-open,
@@ -1119,7 +1112,7 @@
 .toast-region {
   position: fixed;
   right: var(--space-4);
-  bottom: calc(80px + env(safe-area-inset-bottom));
+  bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
   z-index: 40;
   display: flex;
   flex-direction: column;
@@ -1228,13 +1221,12 @@
   }
 
   .main-content {
-    padding: var(--space-2) var(--space-3) 0;
+    padding: var(--space-2) var(--space-3) calc(var(--space-4) + env(safe-area-inset-bottom));
   }
 
   .add-task-form {
     gap: 6px;
-    margin: var(--space-2) calc(var(--space-3) * -1) 0;
-    padding: var(--space-2) var(--space-3) calc(var(--space-2) + env(safe-area-inset-bottom));
+    margin-bottom: var(--space-2);
   }
 
   .task-title-input {

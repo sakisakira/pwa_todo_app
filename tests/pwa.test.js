@@ -435,3 +435,9 @@ test("end-to-end offline workflow (add, recurring split, image attach, archive) 
   // Image is still referenced by next month's task, so local cache must NOT be GC'd.
   assert.ok((await store.getAssetBlob("20261129_e2e001.jpg")) !== null);
 });
+
+test("main.js registers Service Worker even when document.readyState is already complete", async () => {
+  const mainSource = await readFile(path.join(htmlDir, "js", "main.js"), "utf8");
+  assert.match(mainSource, /document\.readyState\s*===\s*"complete"/);
+  assert.doesNotMatch(mainSource, /window\.addEventListener\("pagehide",\s*\(\)\s*=>\s*\{[\s\S]*?syncScheduler\.stop\(\)/);
+});

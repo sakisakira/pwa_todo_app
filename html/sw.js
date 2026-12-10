@@ -4,7 +4,7 @@
 // - Strict pass-through for GitHub API (cross-origin), non-GET requests, and out-of-scope URLs
 // - Safe update handover via SKIP_WAITING message
 
-const CACHE_VERSION = "1.3.4";
+const CACHE_VERSION = "1.3.5";
 const CACHE_PREFIX = "pwa-todo-app-v";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
@@ -108,7 +108,11 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cachedIndex =
-          (await cache.match("./index.html")) || (await cache.match(event.request));
+          (await cache.match("./index.html", { ignoreSearch: true })) ||
+          (await cache.match(event.request, { ignoreSearch: true })) ||
+          (typeof caches.match === "function"
+            ? await caches.match("./index.html", { ignoreSearch: true })
+            : undefined);
         if (cachedIndex) {
           return cachedIndex;
         }
@@ -128,15 +132,27 @@ self.addEventListener("fetch", (event) => {
 
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(event.request);
+      const cached =
+        (await cache.match(event.request, { ignoreSearch: true })) ||
+        (typeof caches.match === "function"
+          ? await caches.match(event.request, { ignoreSearch: true })
+          : undefined);
       if (cached) {
         return cached;
       }
-      const response = await fetch(event.request);
-      if (response && response.ok && response.type === "basic") {
-        void cache.put(event.request, response.clone());
+      try {
+        const response = await fetch(event.request);
+        if (response && response.ok && response.type === "basic") {
+          void cache.put(event.request, response.clone());
+        }
+        return response;
+      } catch {
+        return new Response("Offline", {
+          status: 503,
+          statusText: "Offline",
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        });
       }
-      return response;
     }),
   );
 });

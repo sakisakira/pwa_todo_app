@@ -170,8 +170,9 @@ test("conflict resolution removes conflict heading, merges remaining tasks, and 
   const noop = await store.resolveConflictSection("0001_inbox", 0);
   assert.deepEqual(noop, { resolved: false, mergedTaskCount: 0 });
 
-  // Delete the duplicate task inside the conflict section, then click "解決済み".
-  await store.deleteTask("0001_inbox", 1, 0);
+  // Delete the duplicate task inside the conflict section (prepended order: index 1 is "不要な重複タスク"),
+  // then click "解決済み".
+  await store.deleteTask("0001_inbox", 1, 1);
   const resolved = await store.resolveConflictSection("0001_inbox", 1);
   assert.deepEqual(resolved, { resolved: true, mergedTaskCount: 1 });
 
@@ -239,7 +240,8 @@ test("groups.json collision auto-renumbers new local group, keeps selection, and
 
   await store.addTask("0002_local", { title: "残るタスク" });
   await store.addTask("0002_local", { title: "アーカイブ予定タスク" });
-  await store.toggleTask("0002_local", 0, 1);
+  // Newest task ("アーカイブ予定タスク") is prepended at index 0.
+  await store.toggleTask("0002_local", 0, 0);
   await store.archiveCompletedTasks("0002_local", 2026);
 
   const syncRes = await engine.syncNow("online");

@@ -91,101 +91,208 @@ function sortGroupRecords(records) {
 }
 
 /**
- * Create a browser IndexedDB storage adapter.
+ * Determine whether an IndexedDB error indicates a closed or lost database connection
+ * (common on iOS Safari / WebKit PWAs after returning from background).
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isClosedConnectionError(error) {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const name = /** @type {{ name?: unknown }} */ (error).name;
+  const message = String(/** @type {{ message?: unknown }} */ (error).message ?? "");
+  return (
+    name === "InvalidStateError" ||
+    name === "UnknownError" ||
+    /closing|closed|connection.*lost/i.test(message)
+  );
+}
+
+/**
+ * Create a browser IndexedDB storage adapter with automatic reconnection when
+ * the browser (notably iOS WebKit PWA) drops an idle/backgrounded IDB connection.
  * @returns {Promise<ReturnType<typeof createMemoryStorageAdapter>>}
  */
 export async function createIndexedDbAdapter() {
-  const db = await openDatabase();
+  /** @type {IDBDatabase | null} */
+  let db = null;
+  /** @type {Promise<IDBDatabase> | null} */
+  let openingPromise = null;
+
+  async function ensureDb() {
+    if (db) {
+      return db;
+    }
+    if (!openingPromise) {
+      openingPromise = openDatabase()
+        .then((opened) => {
+          opened.onclose = () => {
+            if (db === opened) {
+              db = null;
+            }
+          };
+          opened.onversionchange = () => {
+            opened.close();
+            if (db === opened) {
+              db = null;
+            }
+          };
+          db = opened;
+          return opened;
+        })
+        .finally(() => {
+          openingPromise = null;
+        });
+    }
+    return openingPromise;
+  }
+
+  /**
+   * Execute an IndexedDB operation, retrying once after reopening if the connection was dropped.
+   * @template T
+   * @param {(database: IDBDatabase) => Promise<T>} operation
+   * @returns {Promise<T>}
+   */
+  async function withDb(operation) {
+    /** @type {IDBDatabase | null} */
+    let current = null;
+    try {
+      current = await ensureDb();
+      return await operation(current);
+    } catch (error) {
+      if (!isClosedConnectionError(error)) {
+        throw error;
+      }
+      if (db === current) {
+        db = null;
+      }
+      const reopened = await ensureDb();
+      return operation(reopened);
+    }
+  }
+
+  await ensureDb();
 
   return {
     async getAllGroups() {
-      const tx = db.transaction(STORES.GROUPS, "readonly");
-      const all = await promisifyRequest(tx.objectStore(STORES.GROUPS).getAll());
-      return sortGroupRecords(all);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.GROUPS, "readonly");
+        const all = await promisifyRequest(tx.objectStore(STORES.GROUPS).getAll());
+        return sortGroupRecords(all);
+      });
     },
 
     async getGroup(id) {
-      const tx = db.transaction(STORES.GROUPS, "readonly");
-      return promisifyRequest(tx.objectStore(STORES.GROUPS).get(id));
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.GROUPS, "readonly");
+        return promisifyRequest(tx.objectStore(STORES.GROUPS).get(id));
+      });
     },
 
     async putGroup(record) {
-      const tx = db.transaction(STORES.GROUPS, "readwrite");
-      tx.objectStore(STORES.GROUPS).put(record);
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.GROUPS, "readwrite");
+        tx.objectStore(STORES.GROUPS).put(record);
+        await waitForTransaction(tx);
+      });
     },
 
     async putGroups(records) {
-      const tx = db.transaction(STORES.GROUPS, "readwrite");
-      const store = tx.objectStore(STORES.GROUPS);
-      for (const record of records) {
-        store.put(record);
-      }
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.GROUPS, "readwrite");
+        const store = tx.objectStore(STORES.GROUPS);
+        for (const record of records) {
+          store.put(record);
+        }
+        await waitForTransaction(tx);
+      });
     },
 
     async deleteGroup(id) {
-      const tx = db.transaction(STORES.GROUPS, "readwrite");
-      tx.objectStore(STORES.GROUPS).delete(id);
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.GROUPS, "readwrite");
+        tx.objectStore(STORES.GROUPS).delete(id);
+        await waitForTransaction(tx);
+      });
     },
 
     async getMeta(key) {
-      const tx = db.transaction(STORES.SYNC_META, "readonly");
-      const row = await promisifyRequest(tx.objectStore(STORES.SYNC_META).get(key));
-      return row ? row.value : undefined;
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.SYNC_META, "readonly");
+        const row = await promisifyRequest(tx.objectStore(STORES.SYNC_META).get(key));
+        return row ? row.value : undefined;
+      });
     },
 
     async putMeta(key, value) {
-      const tx = db.transaction(STORES.SYNC_META, "readwrite");
-      tx.objectStore(STORES.SYNC_META).put({ key, value });
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.SYNC_META, "readwrite");
+        tx.objectStore(STORES.SYNC_META).put({ key, value });
+        await waitForTransaction(tx);
+      });
     },
 
     async deleteMeta(key) {
-      const tx = db.transaction(STORES.SYNC_META, "readwrite");
-      tx.objectStore(STORES.SYNC_META).delete(key);
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.SYNC_META, "readwrite");
+        tx.objectStore(STORES.SYNC_META).delete(key);
+        await waitForTransaction(tx);
+      });
     },
 
     async getAsset(filename) {
-      const tx = db.transaction(STORES.ASSETS, "readonly");
-      return promisifyRequest(tx.objectStore(STORES.ASSETS).get(filename));
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ASSETS, "readonly");
+        return promisifyRequest(tx.objectStore(STORES.ASSETS).get(filename));
+      });
     },
 
     async putAsset(record) {
-      const tx = db.transaction(STORES.ASSETS, "readwrite");
-      tx.objectStore(STORES.ASSETS).put(record);
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ASSETS, "readwrite");
+        tx.objectStore(STORES.ASSETS).put(record);
+        await waitForTransaction(tx);
+      });
     },
 
     async deleteAsset(filename) {
-      const tx = db.transaction(STORES.ASSETS, "readwrite");
-      tx.objectStore(STORES.ASSETS).delete(filename);
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ASSETS, "readwrite");
+        tx.objectStore(STORES.ASSETS).delete(filename);
+        await waitForTransaction(tx);
+      });
     },
 
     async getAllAssets() {
-      const tx = db.transaction(STORES.ASSETS, "readonly");
-      return promisifyRequest(tx.objectStore(STORES.ASSETS).getAll());
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ASSETS, "readonly");
+        return promisifyRequest(tx.objectStore(STORES.ASSETS).getAll());
+      });
     },
 
     async enqueueArchive(item) {
-      const tx = db.transaction(STORES.ARCHIVE_QUEUE, "readwrite");
-      const id = await promisifyRequest(tx.objectStore(STORES.ARCHIVE_QUEUE).add(item));
-      await waitForTransaction(tx);
-      return id;
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ARCHIVE_QUEUE, "readwrite");
+        const id = await promisifyRequest(tx.objectStore(STORES.ARCHIVE_QUEUE).add(item));
+        await waitForTransaction(tx);
+        return id;
+      });
     },
 
     async getAllArchiveQueue() {
-      const tx = db.transaction(STORES.ARCHIVE_QUEUE, "readonly");
-      return promisifyRequest(tx.objectStore(STORES.ARCHIVE_QUEUE).getAll());
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ARCHIVE_QUEUE, "readonly");
+        return promisifyRequest(tx.objectStore(STORES.ARCHIVE_QUEUE).getAll());
+      });
     },
 
     async deleteArchiveQueueItem(id) {
-      const tx = db.transaction(STORES.ARCHIVE_QUEUE, "readwrite");
-      tx.objectStore(STORES.ARCHIVE_QUEUE).delete(id);
-      await waitForTransaction(tx);
+      return withDb(async (database) => {
+        const tx = database.transaction(STORES.ARCHIVE_QUEUE, "readwrite");
+        tx.objectStore(STORES.ARCHIVE_QUEUE).delete(id);
+        await waitForTransaction(tx);
+      });
     },
   };
 }

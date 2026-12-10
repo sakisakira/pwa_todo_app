@@ -13,7 +13,7 @@ import { initQrHandoverModal } from "./ui/qrHandoverModal.js";
 import { initSettingsModal } from "./ui/settingsModal.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "1.3.4";
+export const APP_VERSION = "1.3.5";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -262,6 +262,28 @@ export async function bootApp() {
     showToast(document, message, { isError: true });
   };
 
+  // Register Service Worker early without waiting for async DB init, and handle the common
+  // case where window "load" already fired before this module finished initializing.
+  if (typeof window !== "undefined" && typeof navigator !== "undefined") {
+    const startSwRegistration = () => {
+      void registerServiceWorker(navigator, {
+        onUpdateAvailable: (applyUpdate) => {
+          bannerManager.set("sw-update", {
+            level: "warning",
+            text: "🔄 アプリの新しいバージョンが利用可能です。",
+            actionLabel: "更新する",
+            onAction: applyUpdate,
+          });
+        },
+      });
+    };
+    if (document.readyState === "complete") {
+      startSwRegistration();
+    } else {
+      window.addEventListener("load", startSwRegistration, { once: true });
+    }
+  }
+
   try {
     const storageAdapter = await createIndexedDbAdapter();
     const store = createTodoStore(storageAdapter);
@@ -317,6 +339,22 @@ export async function bootApp() {
             text: `🔴 ${status.lastError.message}`,
             actionLabel: "詳細・修復を開く",
             onAction: () => fallbackModal.open(syncEngine.getStatus(), store.getState()),
+          });
+        } else if (status.lastError?.kind === "uninitialized") {
+          bannerManager.set("sync-error", {
+            level: "error",
+            text: `🔴 ${status.lastError.message}`,
+            actionLabel: "設定を開く",
+            onAction: () => settingsModal.open(),
+          });
+        } else if (status.lastError && status.lastError.kind !== "network") {
+          bannerManager.set("sync-error", {
+            level: "error",
+            text: `🔴 同期エラー: ${status.lastError.message}`,
+            actionLabel: "再同期",
+            onAction: () => {
+              void runManualSync();
+            },
           });
         } else {
           bannerManager.set("sync-error", null);
@@ -413,10 +451,25 @@ export async function bootApp() {
       showToast: (message, options) => showToast(document, message, options),
     });
 
+    const runManualSync = async () => {
+      const result = await syncEngine.syncNow("manual");
+      if (result?.outcome === "error" && result.error?.message) {
+        showToast(document, `同期エラー: ${result.error.message}`, {
+          isError: true,
+          durationMs: 5000,
+        });
+      } else if (result?.outcome === "skipped" && result.reason === "offline") {
+        showToast(document, "現在オフラインです。オンライン復帰時に自動同期されます。", {
+          durationMs: 3500,
+        });
+      }
+      return result;
+    };
+
     const reloadBtnEl = document.getElementById("sync-reload-btn");
     if (reloadBtnEl) {
       reloadBtnEl.addEventListener("click", () => {
-        void syncEngine.syncNow("manual");
+        void runManualSync();
       });
     }
 
@@ -438,13 +491,14 @@ export async function bootApp() {
             settingsModal.open();
           } else if (status.lastError) {
             showToast(document, status.lastError.message, { isError: true, durationMs: 5000 });
+            void runManualSync();
           } else if (status.hasConflict) {
             void jumpToFirstConflictGroup().catch(handleError);
           }
           return;
         }
         if (status.state === "dirty") {
-          void syncEngine.syncNow("manual");
+          void runManualSync();
           return;
         }
         if (status.state === "synced") {
@@ -464,10 +518,16 @@ export async function bootApp() {
     refreshPatExpiryBanner(loadGitHubSettings());
 
     if (typeof window !== "undefined") {
+      // On iOS Safari / standalone PWAs, switching to the Home Screen fires pagehide while keeping
+      // the app suspended in memory. Only release camera hardware here; never detach sync listeners.
       window.addEventListener("pagehide", () => {
         qrHandoverModal.stopCamera();
-        syncScheduler.stop();
-        blobUrlManager.revokeAll();
+      });
+      window.addEventListener("pageshow", (event) => {
+        if (event.persisted) {
+          syncEngine.notifyStatusChanged();
+          syncScheduler.handleVisibilityChange("visible");
+        }
       });
     }
 
@@ -484,21 +544,6 @@ export async function bootApp() {
     void syncEngine.syncNow("startup");
   } catch (error) {
     handleError(error);
-  }
-
-  if (typeof window !== "undefined" && typeof navigator !== "undefined") {
-    window.addEventListener("load", () => {
-      void registerServiceWorker(navigator, {
-        onUpdateAvailable: (applyUpdate) => {
-          bannerManager.set("sw-update", {
-            level: "warning",
-            text: "🔄 アプリの新しいバージョンが利用可能です。",
-            actionLabel: "更新する",
-            onAction: applyUpdate,
-          });
-        },
-      });
-    });
   }
 }
 

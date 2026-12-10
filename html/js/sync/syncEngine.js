@@ -44,8 +44,7 @@ export function computeSyncStatus(info) {
   }
 
   const isAttentionError =
-    info.lastError?.kind === "unauthorized" ||
-    info.lastError?.kind === "groups_json_invalid";
+    Boolean(info.lastError) && info.lastError.kind !== "network";
 
   if (isAttentionError || info.hasConflict) {
     return { state: "attention", label: "🔴 要対応" };
@@ -191,17 +190,14 @@ export function createSyncEngine(deps) {
     const localPending = await hasLocalPendingChanges();
 
     // Step 1: Fetch recursive Git tree with If-None-Match (ETag) optimization.
-    let tree = await client.getTree(lastTreeETag);
+    // Skip cached ETag when local pending changes or unresolved errors need a fresh tree.
+    const tree = await client.getTree(localPending || lastError ? null : lastTreeETag);
     if (tree.status === "not_modified") {
-      if (!localPending && !lastError) {
-        lastError = null;
-        await precacheActiveAssets(null);
-        lastSyncedAt = nowDate().toISOString();
-        await saveSyncState();
-        return { outcome: "not_modified", pushed: false, renumbered: [] };
-      }
-      // Local pending changes or unresolved sync errors require fresh tree/file inspection.
-      tree = await client.getTree(null);
+      lastError = null;
+      await precacheActiveAssets(null);
+      lastSyncedAt = nowDate().toISOString();
+      await saveSyncState();
+      return { outcome: "not_modified", pushed: false, renumbered: [] };
     }
 
     if (tree.status === "empty_or_missing_branch") {
@@ -496,6 +492,40 @@ export function createSyncEngine(deps) {
       });
     }
 
+    /**
+     * Pull the latest remote file for a group, perform a non-destructive conflict merge,
+     * push if needed, and commit the result with CAS protection.
+     */
+    async function mergeAndPushConflictedGroup(group, snapshotMarkdown, fallbackSha) {
+      const remoteFile = await client.getFileText(group.file);
+      const remoteMarkdown = remoteFile ? remoteFile.content : `# ${group.name}\n\n`;
+      const remoteCurrentSha = remoteFile ? remoteFile.sha : fallbackSha;
+
+      const merged = mergeConflictedMarkdown(
+        remoteMarkdown,
+        snapshotMarkdown,
+        formatLocalDateTime(nowDate()),
+      );
+
+      let nextSha = remoteCurrentSha;
+      if (merged.hasConflict) {
+        detectedConflict = true;
+        const putRes = await client.putFileText(group.file, merged.markdown, {
+          message: `conflict: merge ${group.file} (${group.name})`,
+          sha: remoteCurrentSha,
+        });
+        didPush = true;
+        nextSha = putRes.sha;
+      }
+
+      await commitGroupSyncResult({
+        group,
+        snapshotMarkdown,
+        nextMarkdown: merged.markdown,
+        nextSha,
+      });
+    }
+
     // Step 3-2 (Sequential): Pull & Push task Markdown files (tasks/*.md) with CAS guards
     // so local edits arriving mid-request are never clobbered by stale snapshots.
     for (let i = 0; i < localGroups.length; i += 1) {
@@ -505,49 +535,34 @@ export function createSyncEngine(deps) {
       if (group.dirty || group.isNew) {
         const snapshotMarkdown = group.markdown;
         if (remoteSha === null || remoteSha === group.sha) {
-          const action = remoteSha ? "update" : "create";
-          const putRes = await client.putFileText(group.file, snapshotMarkdown, {
-            message: `sync: ${action} ${group.file} (${group.name})`,
-            sha: remoteSha,
-          });
-          didPush = true;
-
-          await commitGroupSyncResult({
-            group,
-            snapshotMarkdown,
-            nextMarkdown: snapshotMarkdown,
-            nextSha: putRes.sha,
-            advanceShaOnRace: true,
-          });
-        } else {
-          // Base SHA mismatch -> pull remote latest and perform non-destructive merge (spec 7.1).
-          const remoteFile = await client.getFileText(group.file);
-          const remoteMarkdown = remoteFile ? remoteFile.content : `# ${group.name}\n\n`;
-          const remoteCurrentSha = remoteFile ? remoteFile.sha : remoteSha;
-
-          const merged = mergeConflictedMarkdown(
-            remoteMarkdown,
-            snapshotMarkdown,
-            formatLocalDateTime(nowDate()),
-          );
-
-          let nextSha = remoteCurrentSha;
-          if (merged.hasConflict) {
-            detectedConflict = true;
-            const putRes = await client.putFileText(group.file, merged.markdown, {
-              message: `conflict: merge ${group.file} (${group.name})`,
-              sha: remoteCurrentSha,
+          try {
+            const action = remoteSha ? "update" : "create";
+            const putRes = await client.putFileText(group.file, snapshotMarkdown, {
+              message: `sync: ${action} ${group.file} (${group.name})`,
+              sha: remoteSha,
             });
             didPush = true;
-            nextSha = putRes.sha;
-          }
 
-          await commitGroupSyncResult({
-            group,
-            snapshotMarkdown,
-            nextMarkdown: merged.markdown,
-            nextSha,
-          });
+            await commitGroupSyncResult({
+              group,
+              snapshotMarkdown,
+              nextMarkdown: snapshotMarkdown,
+              nextSha: putRes.sha,
+              advanceShaOnRace: true,
+            });
+          } catch (error) {
+            const isStaleShaConflict =
+              error instanceof RemoteStorageError &&
+              (error.code === "conflict" || error.status === 422);
+            if (!isStaleShaConflict) {
+              throw error;
+            }
+            // Self-heal stale tree SHA or interrupted prior PUT by fetching latest and merging.
+            await mergeAndPushConflictedGroup(group, snapshotMarkdown, remoteSha);
+          }
+        } else {
+          // Base SHA mismatch -> pull remote latest and perform non-destructive merge (spec 7.1).
+          await mergeAndPushConflictedGroup(group, snapshotMarkdown, remoteSha);
         }
       } else if (remoteSha !== null && remoteSha !== group.sha) {
         // Remote changed while local is clean -> Pull and overwrite local cache unless edited mid-pull.
@@ -693,13 +708,26 @@ export function createSyncEngine(deps) {
             kind: error.code,
             message: error.message,
           };
+          if (error.code !== "network") {
+            lastTreeETag = null;
+          }
         } else {
           lastError = {
             kind: "api_error",
             message: error instanceof Error ? error.message : String(error),
           };
+          lastTreeETag = null;
         }
-        await saveSyncState();
+        try {
+          await store.reloadFromStorage();
+        } catch {
+          // Keep error reporting intact even if storage reload fails transiently.
+        }
+        try {
+          await saveSyncState();
+        } catch {
+          // Never mask the original sync error if persisting sync metadata fails.
+        }
         lastResult = { outcome: "error", error: lastError };
       } finally {
         isSyncing = false;

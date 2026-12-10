@@ -3,6 +3,7 @@
 const GITHUB_API_BASE = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
 const BASE64_CHUNK_SIZE = 0x8000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 25_000;
 
 /**
  * Structured error thrown by remote storage operations.
@@ -134,11 +135,15 @@ function createHttpError(status, detail) {
 /**
  * Create a GitHub REST API remote storage client for a single repository and branch.
  * @param {{ owner: string, repo: string, branch: string, pat: string }} config
- * @param {{ fetchFn?: typeof fetch, apiBase?: string }} [options={}]
+ * @param {{ fetchFn?: typeof fetch, apiBase?: string, timeoutMs?: number }} [options={}]
  */
 export function createGitHubStorageClient(config, options = {}) {
   const fetchFn = options.fetchFn ?? globalThis.fetch;
   const apiBase = (options.apiBase ?? GITHUB_API_BASE).replace(/\/+$/, "");
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_REQUEST_TIMEOUT_MS;
 
   const owner = encodeURIComponent(config.owner);
   const repo = encodeURIComponent(config.repo);
@@ -171,13 +176,32 @@ export function createGitHubStorageClient(config, options = {}) {
     }
 
     let response;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    let timeoutId = null;
+    if (controller) {
+      init.signal = controller.signal;
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    }
+
     try {
       response = await fetchFn(`${apiBase}${endpoint}`, init);
     } catch (error) {
-      throw new RemoteStorageError("ネットワークエラーにより GitHub へ接続できませんでした。", {
-        code: "network",
-        detail: error instanceof Error ? error.message : String(error),
-      });
+      const isAbort =
+        Boolean(controller?.signal?.aborted) ||
+        (error instanceof Error && error.name === "AbortError");
+      throw new RemoteStorageError(
+        isAbort
+          ? "タイムアウトにより GitHub へ接続できませんでした。"
+          : "ネットワークエラーにより GitHub へ接続できませんでした。",
+        {
+          code: "network",
+          detail: error instanceof Error ? error.message : String(error),
+        },
+      );
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
     }
 
     const allowed = reqOptions.allowStatuses ?? [];

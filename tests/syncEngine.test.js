@@ -568,7 +568,7 @@ test("syncEngine preserves a second rapid edit added while the first PUT is in f
   const localTasks = store.getState().selectedDocument?.sections[0].tasks ?? [];
   assert.deepEqual(
     localTasks.map((t) => t.title),
-    ["1つ目のタスク", "2つ目の連続入力タスク"],
+    ["2つ目の連続入力タスク", "1つ目のタスク"],
   );
 });
 
@@ -712,4 +712,88 @@ test("syncEngine precaches remote active task images during sync so folded image
   const cachedAfterSecond = await store.getAssetBlob("20261205_lunch1.jpg");
   assert.ok(cachedAfterSecond instanceof Blob);
   assert.equal(remote.getFileGetRequests(), requestsAfterFirstSync);
+});
+
+test("syncEngine self-heals a 409 Conflict during Step 3-2 PUT by pulling latest and merging", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 2,
+        groups: [{ id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" }],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] 初期タスク\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let inject409Once = false;
+  const wrappedFetch = async (url, init) => {
+    const urlStr = String(url);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (inject409Once && method === "PUT" && urlStr.includes("/contents/tasks/0001_inbox.md")) {
+      inject409Once = false;
+      // Simulate a stale tree SHA where GitHub already has an updated commit for 0001_inbox.md.
+      remote.setFileText("tasks/0001_inbox.md", "# インボックス\n\n- [ ] リモート先行タスク\n- [ ] 初期タスク\n");
+      return new Response(
+        JSON.stringify({ message: "tasks/0001_inbox.md does not match stale-sha" }),
+        { status: 409, headers: { "content-type": "application/json" } },
+      );
+    }
+    return remote.fetchFn(url, init);
+  };
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: wrappedFetch }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  await store.addTask("0001_inbox", { title: "ローカル追加タスク" });
+  inject409Once = true;
+
+  const result = await engine.syncNow("manual");
+  assert.equal(result.outcome, "synced");
+  assert.equal(result.detectedConflict, true);
+  assert.equal(store.getState().dirtyCount, 0);
+
+  const finalRemote = remote.readFileText("tasks/0001_inbox.md") ?? "";
+  assert.match(finalRemote, /- \[ \] リモート先行タスク/);
+  assert.match(finalRemote, /- \[ \] ローカル追加タスク/);
+});
+
+test("syncEngine surfaces non-network API errors as attention status instead of hiding behind dirty", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+  await store.addTask("0001_inbox", { title: "未同期タスク" });
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) =>
+      createGitHubStorageClient(cfg, {
+        fetchFn: async () =>
+          new Response(JSON.stringify({ message: "Resource not accessible by personal access token" }), {
+            status: 403,
+            headers: { "content-type": "application/json" },
+          }),
+      }),
+    isOnline: () => true,
+  });
+
+  const res = await engine.syncNow("manual");
+  assert.equal(res.outcome, "error");
+  assert.equal(engine.getStatus().state, "attention");
+  assert.match(engine.getStatus().lastError?.message ?? "", /HTTP 403/);
 });

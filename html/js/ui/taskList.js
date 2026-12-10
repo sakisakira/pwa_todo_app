@@ -1214,8 +1214,8 @@ export function initTaskList({
     const futureEntries = [];
     const firstMainSectionIndex = documentModel.sections.findIndex((s) => s.type === "main");
     const newestMainTaskIndex =
-      firstMainSectionIndex >= 0
-        ? documentModel.sections[firstMainSectionIndex].tasks.length - 1
+      firstMainSectionIndex >= 0 && documentModel.sections[firstMainSectionIndex].tasks.length > 0
+        ? 0
         : -1;
     /** @type {HTMLElement | null} */
     let newestMainTaskCardEl = null;
@@ -1339,7 +1339,7 @@ export function initTaskList({
     if (totalMainAndConflictVisible === 0 && futureEntries.length === 0) {
       const emptyEl = doc.createElement("p");
       emptyEl.className = "empty-hint";
-      emptyEl.textContent = "タスクはまだありません。下の入力欄から追加してください。";
+      emptyEl.textContent = "タスクはまだありません。上の入力欄から追加してください。";
       fragment.appendChild(emptyEl);
     } else if (totalMainAndConflictVisible === 0 && futureEntries.length > 0) {
       const emptyEl = doc.createElement("p");
