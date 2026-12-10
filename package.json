@@ -1,6 +1,6 @@
 {
   "name": "pwa-todo-app",
-  "version": "1.3.5",
+  "version": "1.3.6",
   "description": "Local-First ToDo PWA backed by a private GitHub repository (zero-build, zero-dependency vanilla JS)",
   "license": "MIT",
   "private": true,

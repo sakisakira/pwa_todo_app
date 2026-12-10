@@ -203,7 +203,8 @@ export function createSyncEngine(deps) {
     if (tree.status === "empty_or_missing_branch") {
       lastError = {
         kind: "uninitialized",
-        message: "リポジトリが未初期化です。設定画面から初期セットアップを実行してください。",
+        message:
+          "リポジトリまたはブランチが見つからないか、未初期化です。設定画面でリポジトリ名・ブランチ名・PAT 権限を確認してください。",
       };
       await saveSyncState();
       return { outcome: "uninitialized", pushed: false };
