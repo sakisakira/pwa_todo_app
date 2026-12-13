@@ -4,7 +4,7 @@
 // - Strict pass-through for GitHub API (cross-origin), non-GET requests, and out-of-scope URLs
 // - Safe update handover via SKIP_WAITING message
 
-const CACHE_VERSION = "1.3.6";
+const CACHE_VERSION = "1.3.7";
 const CACHE_PREFIX = "pwa-todo-app-v";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
@@ -65,10 +65,37 @@ function shouldHandleRequest(request, scope, origin) {
   if (url.origin !== origin) {
     return false;
   }
-  if (!url.href.startsWith(scope)) {
+  const scopeNoTrailingSlash = scope.endsWith("/") ? scope.slice(0, -1) : scope;
+  if (!url.href.startsWith(scope) && url.href !== scopeNoTrailingSlash) {
     return false;
   }
   return true;
+}
+
+/**
+ * Look up a cached response in the active version cache first, then fall back to any
+ * other app-owned cache bucket before hitting the network (prevents stalls during updates).
+ * @param {Request | string} request
+ * @returns {Promise<Response | undefined>}
+ */
+async function matchAppCache(request) {
+  const activeCache = await caches.open(CACHE_NAME);
+  const hit = await activeCache.match(request, { ignoreSearch: true });
+  if (hit) {
+    return hit;
+  }
+  const keys = await caches.keys();
+  for (const key of keys) {
+    if (key === CACHE_NAME || !key.startsWith(CACHE_PREFIX)) {
+      continue;
+    }
+    const olderCache = await caches.open(key);
+    const fallbackHit = await olderCache.match(request, { ignoreSearch: true });
+    if (fallbackHit) {
+      return fallbackHit;
+    }
+  }
+  return undefined;
 }
 
 self.addEventListener("install", (event) => {
@@ -106,13 +133,10 @@ self.addEventListener("fetch", (event) => {
 
   if (event.request.mode === "navigate") {
     event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
+      (async () => {
         const cachedIndex =
-          (await cache.match("./index.html", { ignoreSearch: true })) ||
-          (await cache.match(event.request, { ignoreSearch: true })) ||
-          (typeof caches.match === "function"
-            ? await caches.match("./index.html", { ignoreSearch: true })
-            : undefined);
+          (await matchAppCache("./index.html")) ||
+          (await matchAppCache(event.request));
         if (cachedIndex) {
           return cachedIndex;
         }
@@ -125,25 +149,22 @@ self.addEventListener("fetch", (event) => {
             headers: { "content-type": "text/plain; charset=utf-8" },
           });
         }
-      }),
+      })(),
     );
     return;
   }
 
   event.respondWith(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      const cached =
-        (await cache.match(event.request, { ignoreSearch: true })) ||
-        (typeof caches.match === "function"
-          ? await caches.match(event.request, { ignoreSearch: true })
-          : undefined);
+    (async () => {
+      const cached = await matchAppCache(event.request);
       if (cached) {
         return cached;
       }
       try {
         const response = await fetch(event.request);
         if (response && response.ok && response.type === "basic") {
-          void cache.put(event.request, response.clone());
+          const activeCache = await caches.open(CACHE_NAME);
+          void activeCache.put(event.request, response.clone());
         }
         return response;
       } catch {
@@ -153,6 +174,6 @@ self.addEventListener("fetch", (event) => {
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
       }
-    }),
+    })(),
   );
 });

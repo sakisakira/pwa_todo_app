@@ -96,25 +96,27 @@ export function resolveConflictSection(doc, sectionIndex) {
 
 /**
  * Merge remote and local groups.json manifests.
- * - Remote group order and entries form the base.
+ * - Uses remote order by default, or preserves local order when preserveLocalOrder is true.
  * - Locally renamed groups overwrite matching remote group names.
- * - Locally created groups (newGroupIds) are appended; colliding IDs/numbers/files
- *   are automatically renumbered using nextId while preserving their slug.
+ * - Locally created groups (newGroupIds) are preserved (prepended to the top when not
+ *   preserving full local order); colliding IDs/numbers/files are automatically renumbered
+ *   using nextId while preserving their slug.
  * @param {{ nextId: number, groups: Array<{ id: string, name: string, file: string }> }} remoteData
  * @param {{ nextId: number, groups: Array<{ id: string, name: string, file: string }> }} localData
- * @param {{ newGroupIds?: Iterable<string>, renamedGroupIds?: Iterable<string> }} [options={}]
+ * @param {{ newGroupIds?: Iterable<string>, renamedGroupIds?: Iterable<string>, preserveLocalOrder?: boolean }} [options={}]
  * @returns {{ data: { nextId: number, groups: Array<{ id: string, name: string, file: string }> }, renumbered: Array<{ oldId: string, newId: string, oldFile: string, newFile: string }> }}
  */
 export function mergeGroupsManifest(remoteData, localData, options = {}) {
   const newGroupIdSet = new Set(options.newGroupIds ?? []);
   const renamedGroupIdSet = new Set(options.renamedGroupIds ?? []);
+  const preserveLocalOrder = Boolean(options.preserveLocalOrder);
 
   const localById = new Map();
   for (const entry of localData.groups) {
     localById.set(entry.id, entry);
   }
 
-  const mergedGroups = [];
+  const remoteById = new Map();
   const usedIds = new Set();
   const usedFiles = new Set();
   const usedNumbers = new Set();
@@ -126,16 +128,16 @@ export function mergeGroupsManifest(remoteData, localData, options = {}) {
         ? localEntry.name
         : remoteEntry.name;
 
-    const entry = {
+    const resolvedEntry = {
       id: remoteEntry.id,
       name,
       file: remoteEntry.file,
     };
-    mergedGroups.push(entry);
-    usedIds.add(entry.id);
-    usedFiles.add(entry.file);
+    remoteById.set(remoteEntry.id, resolvedEntry);
+    usedIds.add(resolvedEntry.id);
+    usedFiles.add(resolvedEntry.file);
 
-    const parsed = parseGroupId(entry.id);
+    const parsed = parseGroupId(resolvedEntry.id);
     if (parsed) {
       usedNumbers.add(parsed.number);
     }
@@ -144,11 +146,11 @@ export function mergeGroupsManifest(remoteData, localData, options = {}) {
   let nextId = Math.max(remoteData.nextId, localData.nextId);
   const renumbered = [];
 
-  for (const localEntry of localData.groups) {
-    if (!newGroupIdSet.has(localEntry.id)) {
-      continue;
-    }
-
+  /**
+   * Resolve a newly created local group entry, renumbering if it collides with remote IDs/numbers.
+   * @param {{ id: string, name: string, file: string }} localEntry
+   */
+  function resolveNewLocalEntry(localEntry) {
     const parsed = parseGroupId(localEntry.id);
     const hasCollision =
       usedIds.has(localEntry.id) ||
@@ -161,7 +163,6 @@ export function mergeGroupsManifest(remoteData, localData, options = {}) {
         name: localEntry.name,
         file: localEntry.file,
       };
-      mergedGroups.push(entry);
       usedIds.add(entry.id);
       usedFiles.add(entry.file);
       if (parsed) {
@@ -170,7 +171,7 @@ export function mergeGroupsManifest(remoteData, localData, options = {}) {
           nextId = parsed.number + 1;
         }
       }
-      continue;
+      return entry;
     }
 
     while (usedNumbers.has(nextId)) {
@@ -181,11 +182,11 @@ export function mergeGroupsManifest(remoteData, localData, options = {}) {
     const newId = formatGroupId(nextId, slug);
     const newFile = buildTaskFilePath(newId);
 
-    mergedGroups.push({
+    const entry = {
       id: newId,
       name: localEntry.name,
       file: newFile,
-    });
+    };
 
     usedIds.add(newId);
     usedFiles.add(newFile);
@@ -197,6 +198,38 @@ export function mergeGroupsManifest(remoteData, localData, options = {}) {
       newFile,
     });
     nextId += 1;
+    return entry;
+  }
+
+  const mergedGroups = [];
+
+  if (preserveLocalOrder) {
+    const emittedRemoteIds = new Set();
+    for (const localEntry of localData.groups) {
+      if (newGroupIdSet.has(localEntry.id)) {
+        mergedGroups.push(resolveNewLocalEntry(localEntry));
+      } else if (remoteById.has(localEntry.id) && !emittedRemoteIds.has(localEntry.id)) {
+        mergedGroups.push(remoteById.get(localEntry.id));
+        emittedRemoteIds.add(localEntry.id);
+      }
+    }
+    for (const remoteEntry of remoteData.groups) {
+      if (!emittedRemoteIds.has(remoteEntry.id)) {
+        mergedGroups.push(remoteById.get(remoteEntry.id));
+        emittedRemoteIds.add(remoteEntry.id);
+      }
+    }
+  } else {
+    const prependedNew = [];
+    for (const localEntry of localData.groups) {
+      if (newGroupIdSet.has(localEntry.id)) {
+        prependedNew.push(resolveNewLocalEntry(localEntry));
+      }
+    }
+    mergedGroups.push(...prependedNew);
+    for (const remoteEntry of remoteData.groups) {
+      mergedGroups.push(remoteById.get(remoteEntry.id));
+    }
   }
 
   return {

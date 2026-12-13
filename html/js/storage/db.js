@@ -42,16 +42,28 @@ function waitForTransaction(tx) {
   });
 }
 
+const IDB_OPEN_TIMEOUT_MS = 4000;
+
 /**
- * Open (or upgrade) the local IndexedDB database with the 4 specification stores.
+ * Attempt a single IndexedDB open with a timeout guard against iOS WebKit resume hangs.
+ * @param {number} [timeoutMs=IDB_OPEN_TIMEOUT_MS]
  * @returns {Promise<IDBDatabase>}
  */
-export function openDatabase() {
+function openDatabaseOnce(timeoutMs = IDB_OPEN_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
       reject(new Error("IndexedDB is not available in this environment."));
       return;
     }
+
+    let settled = false;
+    const timerId = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(new Error("Timed out waiting for IndexedDB to open."));
+    }, timeoutMs);
 
     const request = indexedDB.open(DB_NAME, DB_VERSION);
 
@@ -71,9 +83,40 @@ export function openDatabase() {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Failed to open IndexedDB."));
+    request.onsuccess = () => {
+      clearTimeout(timerId);
+      if (settled) {
+        request.result.close();
+        return;
+      }
+      settled = true;
+      resolve(request.result);
+    };
+    request.onerror = () => {
+      clearTimeout(timerId);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(request.error ?? new Error("Failed to open IndexedDB."));
+    };
   });
+}
+
+/**
+ * Open (or upgrade) the local IndexedDB database with the 4 specification stores,
+ * retrying once if the initial open times out after iOS background suspension.
+ * @returns {Promise<IDBDatabase>}
+ */
+export async function openDatabase() {
+  try {
+    return await openDatabaseOnce();
+  } catch (error) {
+    if (typeof indexedDB === "undefined") {
+      throw error;
+    }
+    return openDatabaseOnce();
+  }
 }
 
 /**

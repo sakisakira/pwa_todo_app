@@ -147,6 +147,20 @@ export function initTaskList({
     }
   };
 
+  function isMobileCompactViewport() {
+    return (
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(max-width: 768px)")?.matches)
+    );
+  }
+
+  function shouldIgnoreRowMenuClick(target) {
+    if (!target || typeof target.closest !== "function") {
+      return false;
+    }
+    return Boolean(target.closest("input, button, a, select, textarea, .drag-handle"));
+  }
+
   function syncRepeatDaysVisibility() {
     if (!editRepeatTypeEl || !editRepeatDaysRowEl) {
       return;
@@ -642,6 +656,13 @@ export function initTaskList({
 
         actionsEl.append(upBtn, downBtn, editBtn, delBtn);
         itemEl.append(handleEl, checkboxEl, titleSpan, subMoreBtn, actionsEl);
+        itemEl.addEventListener("click", (event) => {
+          if (!isMobileCompactViewport() || shouldIgnoreRowMenuClick(event.target)) {
+            return;
+          }
+          openActionKey = openActionKey === subActionKey ? null : subActionKey;
+          render(store.getState());
+        });
         listEl.appendChild(itemEl);
       });
 
@@ -1105,6 +1126,13 @@ export function initTaskList({
 
     actionsEl.append(upBtn, downBtn, addSubBtn, addImgBtn, editBtn, moveBtn, deleteBtn);
     mainRowEl.append(handleEl, checkboxEl, bodyEl, moreBtn, actionsEl);
+    mainRowEl.addEventListener("click", (event) => {
+      if (!isMobileCompactViewport() || shouldIgnoreRowMenuClick(event.target)) {
+        return;
+      }
+      openActionKey = openActionKey === taskActionKey ? null : taskActionKey;
+      render(store.getState());
+    });
     cardEl.appendChild(mainRowEl);
 
     if (task.note && openNotes.has(taskKey)) {

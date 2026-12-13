@@ -441,3 +441,17 @@ test("main.js registers Service Worker even when document.readyState is already 
   assert.match(mainSource, /document\.readyState\s*===\s*"complete"/);
   assert.doesNotMatch(mainSource, /window\.addEventListener\("pagehide",\s*\(\)\s*=>\s*\{[\s\S]*?syncScheduler\.stop\(\)/);
 });
+
+test("Service Worker handles navigation to scope URL without trailing slash from cache", async () => {
+  const harness = await loadServiceWorkerHarness("https://example.github.io/todo/");
+  await harness.dispatchInstall();
+  await harness.dispatchActivate();
+
+  const noSlashNav = await harness.dispatchFetch({
+    url: "https://example.github.io/todo",
+    method: "GET",
+    mode: "navigate",
+  });
+  assert.equal(noSlashNav.responded, true);
+  assert.equal(noSlashNav.response?.status, 200);
+});

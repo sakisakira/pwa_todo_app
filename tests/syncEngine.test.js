@@ -797,3 +797,128 @@ test("syncEngine surfaces non-network API errors as attention status instead of 
   assert.equal(engine.getStatus().state, "attention");
   assert.match(engine.getStatus().lastError?.message ?? "", /HTTP 403/);
 });
+
+test("syncEngine preserves local group reorder across remote manifest change and mid-push reorder", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 4,
+        groups: [
+          { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
+          { id: "0002_home", name: "家事", file: "tasks/0002_home.md" },
+          { id: "0003_work", name: "仕事", file: "tasks/0003_work.md" },
+        ],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n",
+    "tasks/0002_home.md": "# 家事\n\n",
+    "tasks/0003_work.md": "# 仕事\n\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let midPushReorderInjected = false;
+  const wrappedFetch = async (url, init) => {
+    const res = await remote.fetchFn(url, init);
+    const urlStr = String(url);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (!midPushReorderInjected && method === "PUT" && urlStr.includes("/contents/groups.json")) {
+      midPushReorderInjected = true;
+      // Simulate user reordering groups again while the first groups.json PUT was in flight.
+      await store.reorderGroup(2, 0);
+    }
+    return res;
+  };
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: wrappedFetch }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Remote adds a new group while local reorders 0003_work to index 0.
+  remote.setFileText(
+    "groups.json",
+    JSON.stringify(
+      {
+        nextId: 5,
+        groups: [
+          { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
+          { id: "0002_home", name: "家事", file: "tasks/0002_home.md" },
+          { id: "0003_work", name: "仕事", file: "tasks/0003_work.md" },
+          { id: "0004_other", name: "別端末", file: "tasks/0004_other.md" },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+  remote.setFileText("tasks/0004_other.md", "# 別端末\n\n");
+
+  await store.reorderGroup(2, 0); // local: [0003_work, 0001_inbox, 0002_home]
+  const syncRes = await engine.syncNow("manual");
+  assert.equal(syncRes.outcome, "synced");
+
+  // Final remote groups.json must reflect the mid-push follow-up reorder too (0002_home moved to index 0).
+  const finalManifest = JSON.parse(remote.readFileText("groups.json") ?? "{}");
+  assert.deepEqual(
+    finalManifest.groups.map((g) => g.id),
+    ["0002_home", "0003_work", "0001_inbox", "0004_other"],
+  );
+  assert.equal(store.getState().manifestMeta.dirty, false);
+  assert.equal(store.getState().manifestMeta.reordered, false);
+});
+
+test("syncEngine records conflict: resolve in commit message after resolving a conflict section", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 2,
+        groups: [{ id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" }],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] 初期タスク\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: remote.fetchFn }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Create a conflict between remote and local.
+  remote.setFileText("tasks/0001_inbox.md", "# インボックス\n\n- [ ] リモートタスク\n- [ ] 初期タスク\n");
+  await store.addTask("0001_inbox", { title: "ローカルタスク" });
+  const conflictSync = await engine.syncNow("manual");
+  assert.equal(conflictSync.detectedConflict, true);
+
+  // Resolve the conflict section and sync.
+  const resolved = await store.resolveConflictSection("0001_inbox", 1);
+  assert.equal(resolved.resolved, true);
+
+  const resolveSync = await engine.syncNow("manual");
+  assert.equal(resolveSync.outcome, "synced");
+
+  const inboxCommits = remote.writeLog.filter((w) => w.path === "tasks/0001_inbox.md");
+  assert.equal(inboxCommits[inboxCommits.length - 1]?.message, "conflict: resolve tasks/0001_inbox.md (インボックス)");
+});

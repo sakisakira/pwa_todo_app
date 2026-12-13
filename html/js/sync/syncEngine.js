@@ -237,6 +237,7 @@ export function createSyncEngine(deps) {
       nextId: localGroups.length + 1,
       sha: null,
       dirty: false,
+      reordered: false,
       deletedGroupIds: [],
     };
     const deletedGroupIds = Array.isArray(manifestMeta.deletedGroupIds)
@@ -300,6 +301,7 @@ export function createSyncEngine(deps) {
         const merged = mergeGroupsManifest(filteredRemoteData, localManifestView, {
           newGroupIds,
           renamedGroupIds,
+          preserveLocalOrder: Boolean(manifestMeta.reordered),
         });
         finalManifestData = merged.data;
         renumbered = merged.renumbered;
@@ -482,6 +484,7 @@ export function createSyncEngine(deps) {
         group.dirty = false;
         group.isNew = false;
         group.renamed = false;
+        group.conflictResolved = false;
       }
 
       await storage.putGroup({
@@ -489,7 +492,9 @@ export function createSyncEngine(deps) {
         markdown: nextMarkdown,
         sha: nextSha,
         updatedAt: timestamp,
-        ...(clearFlags ? { dirty: false, isNew: false, renamed: false } : {}),
+        ...(clearFlags
+          ? { dirty: false, isNew: false, renamed: false, conflictResolved: false }
+          : {}),
       });
     }
 
@@ -538,8 +543,11 @@ export function createSyncEngine(deps) {
         if (remoteSha === null || remoteSha === group.sha) {
           try {
             const action = remoteSha ? "update" : "create";
+            const commitMessage = group.conflictResolved
+              ? `conflict: resolve ${group.file} (${group.name})`
+              : `sync: ${action} ${group.file} (${group.name})`;
             const putRes = await client.putFileText(group.file, snapshotMarkdown, {
-              message: `sync: ${action} ${group.file} (${group.name})`,
+              message: commitMessage,
               sha: remoteSha,
             });
             didPush = true;
@@ -608,18 +616,26 @@ export function createSyncEngine(deps) {
       didPush = true;
 
       const latestManifest = await storage.getMeta(META_KEYS.MANIFEST);
+      const latestGroupsAfterManifestPush = await storage.getAllGroups();
+      const pushedGroupIds = manifestPayload.groups.map((g) => g.id);
+      const latestGroupIds = latestGroupsAfterManifestPush.map((g) => g.id);
+      const orderChangedMidPush =
+        latestGroupIds.length !== pushedGroupIds.length ||
+        latestGroupIds.some((id, idx) => id !== pushedGroupIds[idx]);
       const pushedDeletedSet = new Set(deletedGroupIds);
       const remainingDeletedIds = Array.isArray(latestManifest?.deletedGroupIds)
         ? latestManifest.deletedGroupIds.filter((id) => !pushedDeletedSet.has(id))
         : [];
       const manifestChangedMidPush =
-        Boolean(latestManifest) &&
-        (latestManifest.nextId !== manifestMeta.nextId || remainingDeletedIds.length > 0);
+        orderChangedMidPush ||
+        (Boolean(latestManifest) &&
+          (latestManifest.nextId !== manifestMeta.nextId || remainingDeletedIds.length > 0));
 
       manifestMeta = {
         nextId: latestManifest?.nextId ?? manifestMeta.nextId,
         sha: putRes.sha,
         dirty: manifestChangedMidPush,
+        reordered: orderChangedMidPush,
         deletedGroupIds: remainingDeletedIds,
       };
       await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);

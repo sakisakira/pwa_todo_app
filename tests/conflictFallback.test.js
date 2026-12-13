@@ -255,12 +255,12 @@ test("groups.json collision auto-renumbers new local group, keeps selection, and
   });
   assert.equal(notifiedRenumbered.length, 1);
 
-  // Selection follows the renumbered group ID seamlessly.
+  // Selection follows the renumbered group ID seamlessly; newly created local group stays at top.
   const finalState = store.getState();
   assert.equal(finalState.selectedGroupId, "0003_local");
   assert.deepEqual(
     finalState.groups.map((g) => g.id),
-    ["0001_inbox", "0002_remote", "0003_local"],
+    ["0003_local", "0001_inbox", "0002_remote"],
   );
 
   // Remote has both groups intact, renumbered task file, updated groups.json, and aligned archive file.
@@ -271,7 +271,7 @@ test("groups.json collision auto-renumbers new local group, keeps selection, and
   assert.equal(remoteManifest.nextId, 4);
   assert.deepEqual(
     remoteManifest.groups.map((g) => g.id),
-    ["0001_inbox", "0002_remote", "0003_local"],
+    ["0003_local", "0001_inbox", "0002_remote"],
   );
 });
 

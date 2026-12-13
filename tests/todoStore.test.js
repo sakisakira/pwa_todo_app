@@ -42,6 +42,12 @@ test("todoStore supports group create, rename (syncing Markdown H1), reorder, an
   assert.equal(work.id, "0002_work");
   assert.equal(work.isNew, true);
   assert.equal(work.dirty, true);
+  assert.equal(work.order, 0);
+  // Newly created group is prepended to the top of the list.
+  assert.deepEqual(
+    store.getState().groups.map((g) => g.id),
+    ["0002_work", "0001_inbox"],
+  );
 
   await store.renameGroup("0002_work", "プロジェクト業務");
   let state = store.getState();
@@ -54,8 +60,9 @@ test("todoStore supports group create, rename (syncing Markdown H1), reorder, an
   state = store.getState();
   assert.deepEqual(
     state.groups.map((g) => g.id),
-    ["0002_work", "0001_inbox"],
+    ["0001_inbox", "0002_work"],
   );
+  assert.equal(state.manifestMeta.reordered, true);
 
   // Deleting a synced (non-new) group records its ID in deletedGroupIds.
   await store.deleteGroup("0001_inbox");

@@ -13,7 +13,7 @@ import { initQrHandoverModal } from "./ui/qrHandoverModal.js";
 import { initSettingsModal } from "./ui/settingsModal.js";
 import { initTaskList } from "./ui/taskList.js";
 
-export const APP_VERSION = "1.3.6";
+export const APP_VERSION = "1.3.7";
 
 /**
  * Control full-screen mobile view switching between the group list and active task list.
@@ -282,6 +282,12 @@ export async function bootApp() {
     } else {
       window.addEventListener("load", startSwRegistration, { once: true });
     }
+    // Retry SW registration when connectivity returns if an earlier weak-signal boot missed it.
+    window.addEventListener("online", () => {
+      if ("serviceWorker" in navigator && !navigator.serviceWorker.controller) {
+        startSwRegistration();
+      }
+    });
   }
 
   try {
@@ -448,6 +454,15 @@ export async function bootApp() {
       },
       onOpenQrExport: (rawSettings) => qrHandoverModal.openExport(rawSettings),
       onOpenQrImport: () => qrHandoverModal.openImport(),
+      getAppInfoText: () => {
+        const swSupported = typeof navigator !== "undefined" && "serviceWorker" in navigator;
+        const swStatus = !swSupported
+          ? "非対応"
+          : navigator.serviceWorker.controller
+            ? "有効"
+            : "未有効（再読み込みで反映）";
+        return `アプリ: v${APP_VERSION} / オフラインキャッシュ: ${swStatus}`;
+      },
       showToast: (message, options) => showToast(document, message, options),
     });
 

@@ -31,6 +31,7 @@ export function initSettingsModal({
   onAuthError,
   onOpenQrExport,
   onOpenQrImport,
+  getAppInfoText,
   showToast,
 }) {
   const openBtnEl = /** @type {HTMLButtonElement | null} */ (doc.getElementById("settings-btn"));
@@ -49,6 +50,7 @@ export function initSettingsModal({
     doc.getElementById("settings-pat-expires")
   );
   const statusEl = doc.getElementById("settings-connection-status");
+  const appInfoEl = doc.getElementById("settings-app-info");
   const saveConnectBtn = /** @type {HTMLButtonElement | null} */ (
     doc.getElementById("settings-save-connect")
   );
@@ -119,6 +121,9 @@ export function initSettingsModal({
   function open() {
     populateForm(loadGitHubSettings());
     setStatus("");
+    if (appInfoEl && getAppInfoText) {
+      appInfoEl.textContent = getAppInfoText();
+    }
     dialogEl.showModal();
     ownerInputEl.focus();
   }

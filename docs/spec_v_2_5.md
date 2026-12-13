@@ -227,6 +227,7 @@ GitHub Contents API への並列書き込みによるブランチHEAD競合（`4
     - 画像アップロード：`asset: upload assets/{filename}`
     - アーカイブ追記：`archive: append {N} task(s) to archive/{id}_{year}.md ({グループ名})`
     - 競合マージ反映：`conflict: merge tasks/{id}.md ({グループ名})`
+    - 競合解決反映：`conflict: resolve tasks/{id}.md ({グループ名})`
 
 ### 6.4 同期トリガー・省エネポーリング・ステータス表示
 
@@ -331,8 +332,9 @@ GitHub Contents API への並列書き込みによるブランチHEAD競合（`4
 
 ## 改訂履歴
 
-- **v2.5（2026-11-29 19:18）**：
+- **v2.5（2026-11-29 19:18 / 2026-12-13 22:08 追記）**：
   - タスクごとの複数行メモ（Notes）機能を追加（4 節に `  > メモ内容` 構文を追加、5.1 / 5.3 / 5.4 節に一覧での `📝 メモ` 展開表示・編集モーダル・移動／アーカイブ／繰り返し引き継ぎルールを追記：`docs/plans/plan_12_task_notes.md`）。
+  - 競合解決（「解決済み」操作）後の Push コミットメッセージ規約 `conflict: resolve tasks/{id}.md ({グループ名})` を 6.3 節へ追記（`docs/plans/plan_20_dogfooding_ux_group_sync_and_startup.md`）。
 - **v2.4（2026-11-28 15:05 / 15:39 追記）**：
   - グループ ID の通し番号を 3 桁から 4 桁スタート（例：`0001_inbox.md`）へ変更（`docs/review_histories/review_02_group_id_4digits.md`）。
   - Markdown 手編集時の構文外非空行および不正行末メタデータの扱い（厳格サブセット維持・本文保持・パース警告の画面通知）を 4 節へ追記（`docs/review_histories/review_04_markdown_parse_warnings.md`）。

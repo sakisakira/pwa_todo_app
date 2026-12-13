@@ -100,9 +100,9 @@ test("mergeGroupsManifest renumbers colliding new local group IDs while preservi
   assert.deepEqual(result.data, {
     nextId: 6,
     groups: [
+      { id: "0005_work", name: "スマホ側で作成した仕事", file: "tasks/0005_work.md" },
       { id: "0001_inbox", name: "メイン受信箱", file: "tasks/0001_inbox.md" },
       { id: "0004_other", name: "PC側で作成したグループ", file: "tasks/0004_other.md" },
-      { id: "0005_work", name: "スマホ側で作成した仕事", file: "tasks/0005_work.md" },
     ],
   });
 
@@ -141,9 +141,40 @@ test("mergeGroupsManifest keeps non-colliding new local groups without renumberi
   assert.deepEqual(result.data, {
     nextId: 4,
     groups: [
+      { id: "0003", name: "メモ", file: "tasks/0003.md" },
       { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
       { id: "0002_home", name: "家事", file: "tasks/0002_home.md" },
-      { id: "0003", name: "メモ", file: "tasks/0003.md" },
     ],
   });
+});
+
+test("mergeGroupsManifest preserves local group order when preserveLocalOrder is true", () => {
+  const remoteData = {
+    nextId: 5,
+    groups: [
+      { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
+      { id: "0002_home", name: "家事", file: "tasks/0002_home.md" },
+      { id: "0003_work", name: "仕事", file: "tasks/0003_work.md" },
+      { id: "0004_remote_new", name: "別端末追加", file: "tasks/0004_remote_new.md" },
+    ],
+  };
+
+  const localData = {
+    nextId: 4,
+    groups: [
+      { id: "0003_work", name: "仕事", file: "tasks/0003_work.md" },
+      { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
+      { id: "0002_home", name: "家事", file: "tasks/0002_home.md" },
+    ],
+  };
+
+  const result = mergeGroupsManifest(remoteData, localData, {
+    preserveLocalOrder: true,
+  });
+
+  assert.deepEqual(
+    result.data.groups.map((g) => g.id),
+    ["0003_work", "0001_inbox", "0002_home", "0004_remote_new"],
+  );
+  assert.equal(result.data.nextId, 5);
 });

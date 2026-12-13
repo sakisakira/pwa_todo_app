@@ -72,11 +72,12 @@ export function createTodoStore(storage, options = {}) {
   /** @type {Array<{ id: string, name: string, file: string, order: number, markdown: string, sha: string | null, dirty: boolean, isNew: boolean, renamed: boolean, updatedAt: string }>} */
   let groups = [];
 
-  /** @type {{ nextId: number, sha: string | null, dirty: boolean, deletedGroupIds: string[] }} */
+  /** @type {{ nextId: number, sha: string | null, dirty: boolean, reordered?: boolean, deletedGroupIds: string[] }} */
   let manifestMeta = {
     nextId: 2,
     sha: null,
     dirty: false,
+    reordered: false,
     deletedGroupIds: [],
   };
 
@@ -239,6 +240,7 @@ export function createTodoStore(storage, options = {}) {
           nextId: storedManifest.nextId,
           sha: storedManifest.sha ?? null,
           dirty: Boolean(storedManifest.dirty),
+          reordered: Boolean(storedManifest.reordered),
           deletedGroupIds: Array.isArray(storedManifest.deletedGroupIds)
             ? [...storedManifest.deletedGroupIds]
             : [],
@@ -324,6 +326,7 @@ export function createTodoStore(storage, options = {}) {
           nextId: initial.nextId,
           sha: null,
           dirty: false,
+          reordered: false,
           deletedGroupIds: [],
         };
         selectedGroupId = groups[0].id;
@@ -338,6 +341,7 @@ export function createTodoStore(storage, options = {}) {
               nextId: storedManifest.nextId,
               sha: storedManifest.sha ?? null,
               dirty: Boolean(storedManifest.dirty),
+              reordered: Boolean(storedManifest.reordered),
               deletedGroupIds: Array.isArray(storedManifest.deletedGroupIds)
                 ? [...storedManifest.deletedGroupIds]
                 : [],
@@ -346,6 +350,7 @@ export function createTodoStore(storage, options = {}) {
               nextId: groups.length + 1,
               sha: null,
               dirty: false,
+              reordered: false,
               deletedGroupIds: [],
             };
 
@@ -406,7 +411,7 @@ export function createTodoStore(storage, options = {}) {
         id: entry.id,
         name: entry.name,
         file: entry.file,
-        order: groups.length,
+        order: 0,
         markdown: serializeTaskDocument({
           title: entry.name,
           sections: [{ type: "main", heading: null, tasks: [] }],
@@ -415,19 +420,25 @@ export function createTodoStore(storage, options = {}) {
         dirty: true,
         isNew: true,
         renamed: false,
+        conflictResolved: false,
         updatedAt: now(),
       };
 
-      groups.push(record);
+      // Prepend newly created groups to the top and persist updated order for all groups.
+      groups = [record, ...groups].map((group, index) => ({
+        ...group,
+        order: index,
+      }));
       manifestMeta.nextId = nextId;
       manifestMeta.dirty = true;
+      manifestMeta.reordered = true;
       selectedGroupId = record.id;
 
-      await storage.putGroup(record);
+      await storage.putGroups(groups);
       await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
       await persistUiState();
       emit({ localMutation: true });
-      return { ...record };
+      return { ...groups[0] };
     },
 
     /**
@@ -476,6 +487,7 @@ export function createTodoStore(storage, options = {}) {
         order: index,
       }));
       manifestMeta.dirty = true;
+      manifestMeta.reordered = true;
 
       await storage.putGroups(groups);
       await storage.putMeta(META_KEYS.MANIFEST, manifestMeta);
@@ -672,6 +684,7 @@ export function createTodoStore(storage, options = {}) {
       const resolvedDoc = resolveConflictSectionInDocument(doc, sectionIndex);
       group.markdown = serializeTaskDocument(resolvedDoc);
       group.dirty = true;
+      group.conflictResolved = true;
       group.updatedAt = now();
 
       await storage.putGroup(group);
@@ -1002,6 +1015,7 @@ export function createTodoStore(storage, options = {}) {
           nextId: groupsData.nextId,
           sha: groupsSha,
           dirty: false,
+          reordered: false,
           deletedGroupIds: [],
         };
         selectedGroupId = inboxEntry.id;
