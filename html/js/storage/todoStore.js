@@ -263,6 +263,34 @@ export function createTodoStore(storage, options = {}) {
     },
 
     /**
+     * Advance a group's in-memory base SHA without re-rendering so concurrent local edits
+     * arriving before Step 4 reloadFromStorage never overwrite IndexedDB with a stale SHA.
+     * @param {string} groupId
+     * @param {string} nextSha
+     */
+    syncGroupBaseSha(groupId, nextSha) {
+      if (!nextSha) {
+        return;
+      }
+      const target = groups.find((group) => group.id === groupId);
+      if (target) {
+        target.sha = nextSha;
+        target.isNew = false;
+      }
+    },
+
+    /**
+     * Advance the in-memory groups.json manifest base SHA immediately after a manifest push.
+     * @param {string} nextSha
+     */
+    syncManifestBaseSha(nextSha) {
+      if (!nextSha) {
+        return;
+      }
+      manifestMeta.sha = nextSha;
+    },
+
+    /**
      * Cache a remotely fetched image Blob in IndexedDB as already uploaded.
      * @param {string} filename
      * @param {Blob} blob
@@ -764,7 +792,8 @@ export function createTodoStore(storage, options = {}) {
         targetDoc.title = targetGroup.name;
       }
       const targetMainSection = ensureMainSection(targetDoc);
-      targetMainSection.tasks.push(movedTask);
+      // Prepend moved tasks to the top of the destination group, matching addTask() behavior.
+      targetMainSection.tasks.unshift(movedTask);
 
       const timestamp = now();
       sourceGroup.markdown = serializeTaskDocument(sourceDoc);

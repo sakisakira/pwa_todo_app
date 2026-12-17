@@ -922,3 +922,69 @@ test("syncEngine records conflict: resolve in commit message after resolving a c
   const inboxCommits = remote.writeLog.filter((w) => w.path === "tasks/0001_inbox.md");
   assert.equal(inboxCommits[inboxCommits.length - 1]?.message, "conflict: resolve tasks/0001_inbox.md (インボックス)");
 });
+
+test("syncEngine avoids false conflict when a second moveTaskToGroup arrives while sibling group PUT is in flight", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 3,
+        groups: [
+          { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
+          { id: "0002_shopping", name: "買い物", file: "tasks/0002_shopping.md" },
+        ],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] 移動タスク1\n- [ ] 移動タスク2\n- [ ] 残すタスク\n",
+    "tasks/0002_shopping.md": "# 買い物\n\n- [ ] 既存タスク\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let secondMoveTriggered = false;
+  const wrappedFetch = async (url, init) => {
+    const urlStr = String(url);
+    const method = (init?.method ?? "GET").toUpperCase();
+    // After 0001_inbox PUT has already succeeded and while 0002_shopping PUT is in flight,
+    // trigger a second consecutive move from 0001_inbox -> 0002_shopping.
+    if (!secondMoveTriggered && method === "PUT" && urlStr.includes("/contents/tasks/0002_shopping.md")) {
+      secondMoveTriggered = true;
+      await store.moveTaskToGroup("0001_inbox", 0, 0, "0002_shopping");
+    }
+    return remote.fetchFn(url, init);
+  };
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: wrappedFetch }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Move #1: "移動タスク1" from 0001_inbox -> 0002_shopping, then start sync.
+  await store.moveTaskToGroup("0001_inbox", 0, 0, "0002_shopping");
+  const syncRes = await engine.syncNow("local_edit");
+
+  assert.equal(syncRes.outcome, "synced");
+  assert.equal(syncRes.detectedConflict, false);
+  assert.equal(engine.getStatus().state, "synced");
+  assert.equal(store.getState().dirtyCount, 0);
+  assert.equal(store.getState().hasConflict, false);
+
+  const finalInbox = remote.readFileText("tasks/0001_inbox.md") ?? "";
+  const finalShopping = remote.readFileText("tasks/0002_shopping.md") ?? "";
+
+  assert.doesNotMatch(finalInbox, /^## /m);
+  assert.doesNotMatch(finalShopping, /^## /m);
+  assert.doesNotMatch(finalInbox, /移動タスク1/);
+  assert.doesNotMatch(finalInbox, /移動タスク2/);
+  assert.match(finalInbox, /- \[ \] 残すタスク/);
+  assert.match(finalShopping, /- \[ \] 移動タスク2\n- \[ \] 移動タスク1\n- \[ \] 既存タスク/);
+});

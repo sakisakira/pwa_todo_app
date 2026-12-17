@@ -158,7 +158,7 @@ test("moveTaskToGroup preserves subtasks and images and marks both source and de
       name: "買い物",
       file: "tasks/0002_shopping.md",
       order: 1,
-      markdown: "# 買い物\n\n",
+      markdown: "# 買い物\n\n- [ ] 既存の買い物タスク\n",
       sha: "sha-shopping",
       dirty: false,
       isNew: false,
@@ -179,6 +179,10 @@ test("moveTaskToGroup preserves subtasks and images and marks both source and de
   assert.match(shopping?.markdown ?? "", /- \[ \] 冷蔵庫の掃除 `due:2026-11-25`/);
   assert.match(shopping?.markdown ?? "", /  - \[x\] 賞味期限チェック/);
   assert.match(shopping?.markdown ?? "", /  - !\[メモ\]\(\.\.\/assets\/20261126_a1b2c3\.jpg\)/);
+  // Moved task is prepended ahead of existing tasks in the destination group.
+  const movedIdx = (shopping?.markdown ?? "").indexOf("冷蔵庫の掃除");
+  const existingIdx = (shopping?.markdown ?? "").indexOf("既存の買い物タスク");
+  assert.ok(movedIdx >= 0 && existingIdx > movedIdx);
 });
 
 test("selectedDocument surfaces Markdown parse warnings for UI banner display", async () => {

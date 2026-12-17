@@ -453,20 +453,35 @@ export function createSyncEngine(deps) {
       rejectIfDirty = false,
       clearFlags = true,
     }) {
+      // On clean pushes, nextSha represents snapshotMarkdown itself: advance in-memory base SHA
+      // synchronously before any await so concurrent edits (e.g. rapid moveTaskToGroup while a
+      // sibling group is pushing) never rewind IndexedDB's SHA back to the pre-push value.
+      if (advanceShaOnRace) {
+        store.syncGroupBaseSha?.(group.id, nextSha);
+      }
+
       const latest = await storage.getGroup(group.id);
       if (!latest) {
         resyncRequested = true;
         return;
       }
 
-      const localChanged =
+      const memGroup = store.getState().groups.find((g) => g.id === group.id) ?? null;
+      const inMemoryChanged =
+        Boolean(memGroup) &&
+        (memGroup.markdown !== snapshotMarkdown || (rejectIfDirty && Boolean(memGroup.dirty)));
+      const storageChanged =
         latest.markdown !== snapshotMarkdown || (rejectIfDirty && Boolean(latest.dirty));
-      if (localChanged) {
+
+      if (storageChanged || inMemoryChanged) {
         if (advanceShaOnRace) {
-          // Concurrent local edit arrived while PUT was in flight: keep latest Markdown,
+          // Concurrent local edit arrived while PUT was in flight: keep newest Markdown,
           // advance base SHA to the commit we just pushed, and queue one follow-up push.
+          const newestMarkdown =
+            inMemoryChanged && memGroup ? memGroup.markdown : latest.markdown;
           await storage.putGroup({
             ...latest,
+            markdown: newestMarkdown,
             sha: nextSha,
             dirty: true,
             isNew: false,
@@ -474,6 +489,11 @@ export function createSyncEngine(deps) {
         }
         resyncRequested = true;
         return;
+      }
+
+      if (!advanceShaOnRace) {
+        // Conflict merge or pure pull committed with no concurrent edit: keep in-memory SHA synced.
+        store.syncGroupBaseSha?.(group.id, nextSha);
       }
 
       const timestamp = nowDate().toISOString();
@@ -614,6 +634,7 @@ export function createSyncEngine(deps) {
         sha: latestGroupsSha,
       });
       didPush = true;
+      store.syncManifestBaseSha?.(putRes.sha);
 
       const latestManifest = await storage.getMeta(META_KEYS.MANIFEST);
       const latestGroupsAfterManifestPush = await storage.getAllGroups();
