@@ -226,24 +226,12 @@ export function parseTaskDocument(markdownText) {
 }
 
 /**
- * Serialize a single task (including note, subtasks, and image links) into Markdown lines.
- * Metadata tokens are always emitted in `due:` -> `repeat:` order.
- * Child lines are emitted in note -> subtasks -> images order.
- * @param {{ title: string, completed: boolean, due?: string | null, repeat?: string | null, note?: string, subtasks?: Array<{ title: string, completed: boolean }>, images?: Array<{ alt: string, path: string }> }} task
- * @returns {string}
+ * Serialize task child lines (note -> subtasks -> images) in canonical order.
+ * @param {{ note?: string, subtasks?: Array<{ title: string, completed: boolean }>, images?: Array<{ alt: string, path: string }> }} task
+ * @returns {string[]}
  */
-export function serializeTask(task) {
-  const checkbox = task.completed ? "x" : " ";
-  const parts = [`- [${checkbox}] ${task.title}`];
-
-  if (task.due && isValidDateString(task.due)) {
-    parts.push(`\`due:${task.due}\``);
-  }
-  if (task.repeat && isValidRepeatRule(task.repeat)) {
-    parts.push(`\`repeat:${task.repeat}\``);
-  }
-
-  const lines = [parts.join(" ")];
+function serializeTaskChildren(task) {
+  const lines = [];
 
   const normalizedNote = normalizeTaskNote(task.note);
   if (normalizedNote) {
@@ -265,7 +253,52 @@ export function serializeTask(task) {
     }
   }
 
-  return lines.join("\n");
+  return lines;
+}
+
+/**
+ * Serialize a single task (including note, subtasks, and image links) into Markdown lines.
+ * Metadata tokens are always emitted in `due:` -> `repeat:` order.
+ * Child lines are emitted in note -> subtasks -> images order.
+ * @param {{ title: string, completed: boolean, due?: string | null, repeat?: string | null, note?: string, subtasks?: Array<{ title: string, completed: boolean }>, images?: Array<{ alt: string, path: string }> }} task
+ * @returns {string}
+ */
+export function serializeTask(task) {
+  const checkbox = task.completed ? "x" : " ";
+  const parts = [`- [${checkbox}] ${task.title}`];
+
+  if (task.due && isValidDateString(task.due)) {
+    parts.push(`\`due:${task.due}\``);
+  }
+  if (task.repeat && isValidRepeatRule(task.repeat)) {
+    parts.push(`\`repeat:${task.repeat}\``);
+  }
+
+  return [parts.join(" "), ...serializeTaskChildren(task)].join("\n");
+}
+
+/**
+ * Serialize a deleted task for non-destructive storage inside archive/{id}_{year}.md.
+ * Uses a plain bullet (`- `) with a trailing `deleted:YYYY-MM-DD` token so deleted items
+ * are immediately distinguishable from completed (`- [x]`) archived tasks.
+ * @param {{ title: string, due?: string | null, repeat?: string | null, note?: string, subtasks?: Array<{ title: string, completed: boolean }>, images?: Array<{ alt: string, path: string }> }} task
+ * @param {string} deletedDate - Local YYYY-MM-DD date string
+ * @returns {string}
+ */
+export function serializeDeletedTask(task, deletedDate) {
+  const parts = [`- ${task.title}`];
+
+  if (task.due && isValidDateString(task.due)) {
+    parts.push(`\`due:${task.due}\``);
+  }
+  if (task.repeat && isValidRepeatRule(task.repeat)) {
+    parts.push(`\`repeat:${task.repeat}\``);
+  }
+  if (deletedDate && isValidDateString(deletedDate)) {
+    parts.push(`\`deleted:${deletedDate}\``);
+  }
+
+  return [parts.join(" "), ...serializeTaskChildren(task)].join("\n");
 }
 
 /**

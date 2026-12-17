@@ -1,6 +1,7 @@
 // Group sidebar and group management modal controller.
 
 import { buildTaskFilePath, formatGroupId } from "../domain/groups.js";
+import { parseTaskDocument } from "../domain/markdown.js";
 import { attachPointerReorder } from "./pointerReorder.js";
 
 /**
@@ -267,7 +268,24 @@ export function initGroupSidebar({ doc, store, onGroupSelected, onError }) {
       deleteBtn.disabled = totalGroups <= 1;
       deleteBtn.addEventListener("click", () => {
         openGroupActionId = null;
-        if (typeof window !== "undefined" && !window.confirm(`グループ「${group.name}」を削除しますか？`)) {
+        const parsedDoc = parseTaskDocument(group.markdown);
+        let activeCount = 0;
+        let completedCount = 0;
+        for (const section of parsedDoc.sections) {
+          for (const task of section.tasks) {
+            if (task.completed) {
+              completedCount += 1;
+            } else {
+              activeCount += 1;
+            }
+          }
+        }
+        const totalTasks = activeCount + completedCount;
+        const confirmMessage =
+          totalTasks === 0
+            ? `空のグループ「${group.name}」を削除しますか？`
+            : `グループ「${group.name}」（未完了 ${activeCount} 件・完了済み ${completedCount} 件）を削除しますか？\n含まれるタスクは archive/ へ退避されます。`;
+        if (typeof window !== "undefined" && !window.confirm(confirmMessage)) {
           render(store.getState());
           return;
         }

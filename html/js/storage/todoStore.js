@@ -11,6 +11,7 @@ import {
   extractReferencedAssets,
   normalizeTaskNote,
   parseTaskDocument,
+  serializeDeletedTask,
   serializeTask,
   serializeTaskDocument,
 } from "../domain/markdown.js";
@@ -524,13 +525,47 @@ export function createTodoStore(storage, options = {}) {
 
     /**
      * Delete a group unless it is the last remaining group.
+     * Any tasks remaining in the group are archived non-destructively under a deletion heading.
      * @param {string} groupId
+     * @param {string} [deletedDate=formatLocalDate()]
      */
-    async deleteGroup(groupId) {
+    async deleteGroup(groupId, deletedDate = formatLocalDate()) {
       if (groups.length <= 1) {
         throw new Error("Cannot delete the last remaining group.");
       }
       const target = requireGroup(groupId);
+      const effectiveDate =
+        deletedDate && isValidDateString(deletedDate) ? deletedDate : formatLocalDate();
+      const year = Number.parseInt(effectiveDate.slice(0, 4), 10);
+
+      const targetDoc = parseTaskDocument(target.markdown);
+      const remainingTasks = [];
+      for (const section of targetDoc.sections) {
+        for (const task of section.tasks) {
+          remainingTasks.push(task);
+        }
+      }
+
+      if (remainingTasks.length > 0) {
+        const archiveFile = buildArchiveFilePath(target.id, year);
+        const taskLines = remainingTasks.map((task) =>
+          task.completed ? serializeTask(task) : serializeDeletedTask(task, effectiveDate),
+        );
+        const markdownBlock = `## グループ削除 (${effectiveDate})\n\n${taskLines.join("\n")}`;
+
+        await storage.enqueueArchive({
+          groupId: target.id,
+          groupName: target.name,
+          archiveFile,
+          year,
+          markdownBlock,
+          taskCount: remainingTasks.length,
+          kind: "deleted_group",
+          createdAt: now(),
+        });
+        pendingArchiveCount += 1;
+      }
+
       groups = groups
         .filter((group) => group.id !== groupId)
         .map((group, index) => ({ ...group, order: index }));
@@ -722,20 +757,49 @@ export function createTodoStore(storage, options = {}) {
     },
 
     /**
-     * Remove a task from a group.
+     * Remove a task from a group and enqueue it into the yearly archive as a deleted item.
      * @param {string} groupId
      * @param {number} sectionIndex
      * @param {number} taskIndex
+     * @param {string} [deletedDate=formatLocalDate()]
      */
-    async deleteTask(groupId, sectionIndex, taskIndex) {
-      await mutateGroupDocument(groupId, (doc) => {
-        const section = doc.sections[sectionIndex];
-        if (!section || !section.tasks[taskIndex]) {
-          return false;
-        }
-        section.tasks.splice(taskIndex, 1);
-        return true;
+    async deleteTask(groupId, sectionIndex, taskIndex, deletedDate = formatLocalDate()) {
+      const group = requireGroup(groupId);
+      const doc = parseTaskDocument(group.markdown);
+      if (!doc.title) {
+        doc.title = group.name;
+      }
+      const section = doc.sections[sectionIndex];
+      if (!section || !section.tasks[taskIndex]) {
+        return;
+      }
+
+      const [removedTask] = section.tasks.splice(taskIndex, 1);
+      const effectiveDate =
+        deletedDate && isValidDateString(deletedDate) ? deletedDate : formatLocalDate();
+      const year = Number.parseInt(effectiveDate.slice(0, 4), 10);
+      const archiveFile = buildArchiveFilePath(group.id, year);
+      const markdownBlock = serializeDeletedTask(removedTask, effectiveDate);
+      const timestamp = now();
+
+      await storage.enqueueArchive({
+        groupId: group.id,
+        groupName: group.name,
+        archiveFile,
+        year,
+        markdownBlock,
+        taskCount: 1,
+        kind: "deleted_task",
+        createdAt: timestamp,
       });
+      pendingArchiveCount += 1;
+
+      group.markdown = serializeTaskDocument(doc);
+      group.dirty = true;
+      group.updatedAt = timestamp;
+
+      await storage.putGroup(group);
+      emit({ localMutation: true });
     },
 
     /**

@@ -988,3 +988,81 @@ test("syncEngine avoids false conflict when a second moveTaskToGroup arrives whi
   assert.match(finalInbox, /- \[ \] 残すタスク/);
   assert.match(finalShopping, /- \[ \] 移動タスク2\n- \[ \] 移動タスク1\n- \[ \] 既存タスク/);
 });
+
+test("syncEngine batches consecutive task deletions into one archive commit and archives deleted groups cleanly", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 3,
+        groups: [
+          { id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" },
+          { id: "0002_project", name: "旧プロジェクト", file: "tasks/0002_project.md" },
+        ],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] 消すA\n- [ ] 消すB\n- [ ] 残すC\n",
+    "tasks/0002_project.md": "# 旧プロジェクト\n\n- [x] 完了済みX\n- [ ] 未完了Y `due:2026-12-30`\n",
+    "archive/0002_project_2026.md": "# 旧プロジェクト (2026 アーカイブ)\n\n- [x] 以前の完了タスク\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: remote.fetchFn }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Delete two tasks sequentially from inbox and delete the entire project group.
+  await store.deleteTask("0001_inbox", 0, 0, "2026-12-17");
+  await store.deleteTask("0001_inbox", 0, 0, "2026-12-17");
+  await store.deleteGroup("0002_project", "2026-12-17");
+
+  const res = await engine.syncNow("manual");
+  assert.equal(res.outcome, "synced");
+  assert.equal(store.getState().dirtyCount, 0);
+
+  // Consecutive deletions in inbox must be batched into a single archive commit.
+  const inboxArchiveWrites = remote.writeLog.filter((w) => w.path === "archive/0001_inbox_2026.md");
+  assert.equal(inboxArchiveWrites.length, 1);
+  assert.equal(
+    inboxArchiveWrites[0].message,
+    "archive: append 2 task(s) to archive/0001_inbox_2026.md (インボックス)",
+  );
+  assert.equal(
+    remote.readFileText("archive/0001_inbox_2026.md"),
+    "# インボックス (2026 アーカイブ)\n\n- 消すA `deleted:2026-12-17`\n- 消すB `deleted:2026-12-17`\n",
+  );
+
+  // Deleted group's task file is removed while its tasks are appended under the deletion heading.
+  assert.equal(remote.readFileText("tasks/0002_project.md"), null);
+  const projArchiveWrites = remote.writeLog.filter((w) => w.path === "archive/0002_project_2026.md");
+  assert.equal(projArchiveWrites.length, 1);
+  assert.equal(
+    projArchiveWrites[0].message,
+    "archive: archive deleted group archive/0002_project_2026.md (旧プロジェクト)",
+  );
+  assert.equal(
+    remote.readFileText("archive/0002_project_2026.md"),
+    [
+      "# 旧プロジェクト (2026 アーカイブ)",
+      "",
+      "- [x] 以前の完了タスク",
+      "",
+      "## グループ削除 (2026-12-17)",
+      "",
+      "- [x] 完了済みX",
+      "- 未完了Y `due:2026-12-30` `deleted:2026-12-17`",
+      "",
+    ].join("\n"),
+  );
+});

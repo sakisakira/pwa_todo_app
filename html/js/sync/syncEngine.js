@@ -665,26 +665,65 @@ export function createSyncEngine(deps) {
       }
     }
 
-    // Step 3-4 (Sequential): Append pending archiveQueue entries to archive/{id}_{year}.md.
+    // Step 3-4 (Sequential): Batch pending archiveQueue entries per archiveFile and append
+    // to archive/{id}_{year}.md so consecutive deletes/archives produce a single clean commit.
     const pendingArchives = await storage.getAllArchiveQueue();
+    /** @type {Map<string, typeof pendingArchives>} */
+    const archiveBatches = new Map();
     for (const item of pendingArchives) {
-      const existingArchive = await client.getFileText(item.archiveFile);
-      const block = String(item.markdownBlock ?? "").trimEnd();
-      let nextArchiveContent;
-      if (existingArchive) {
-        const trimmedBase = existingArchive.content.trimEnd();
-        nextArchiveContent = trimmedBase ? `${trimmedBase}\n${block}\n` : `${block}\n`;
+      const bucket = archiveBatches.get(item.archiveFile);
+      if (bucket) {
+        bucket.push(item);
       } else {
-        const label = item.groupName || item.groupId;
-        nextArchiveContent = `# ${label} (${item.year} アーカイブ)\n\n${block}\n`;
+        archiveBatches.set(item.archiveFile, [item]);
+      }
+    }
+
+    for (const [archiveFile, items] of archiveBatches.entries()) {
+      const existingArchive = await client.getFileText(archiveFile);
+      const firstItem = items[0];
+      const groupLabel = firstItem.groupName || firstItem.groupId;
+
+      let content = existingArchive
+        ? existingArchive.content.trimEnd()
+        : `# ${groupLabel} (${firstItem.year} アーカイブ)`;
+      let hasBody = Boolean(existingArchive && existingArchive.content.trim().length > 0);
+
+      let totalTaskCount = 0;
+      let hasDeletedGroup = false;
+
+      for (const item of items) {
+        const block = String(item.markdownBlock ?? "").trim();
+        if (!block) {
+          continue;
+        }
+        const isHeadingBlock = block.startsWith("## ");
+        if (!hasBody) {
+          content = content ? `${content}\n\n${block}` : block;
+          hasBody = true;
+        } else if (isHeadingBlock) {
+          content = `${content}\n\n${block}`;
+        } else {
+          content = `${content}\n${block}`;
+        }
+        totalTaskCount += Number(item.taskCount ?? 0);
+        if (item.kind === "deleted_group") {
+          hasDeletedGroup = true;
+        }
       }
 
-      const groupLabel = item.groupName || item.groupId;
-      await client.putFileText(item.archiveFile, nextArchiveContent, {
-        message: `archive: append ${item.taskCount} task(s) to ${item.archiveFile} (${groupLabel})`,
+      const nextArchiveContent = `${content}\n`;
+      const commitMessage = hasDeletedGroup
+        ? `archive: archive deleted group ${archiveFile} (${groupLabel})`
+        : `archive: append ${totalTaskCount} task(s) to ${archiveFile} (${groupLabel})`;
+
+      await client.putFileText(archiveFile, nextArchiveContent, {
+        message: commitMessage,
         sha: existingArchive?.sha ?? null,
       });
-      await storage.deleteArchiveQueueItem(item.id);
+      for (const item of items) {
+        await storage.deleteArchiveQueueItem(item.id);
+      }
       didPush = true;
     }
 

@@ -7,6 +7,7 @@ import {
   extractReferencedAssets,
   extractTrailingMetadata,
   parseTaskDocument,
+  serializeDeletedTask,
   serializeTask,
   serializeTaskDocument,
 } from "../html/js/domain/markdown.js";
@@ -139,4 +140,35 @@ test("parseTaskDocument and serializeTaskDocument round-trip multiline task note
   assert.deepEqual(reorderedDoc.warnings, []);
   assert.equal(reorderedDoc.sections[0].tasks[0].note, "後ろに書かれたメモ");
   assert.equal(reorderedDoc.sections[0].tasks[0].subtasks.length, 1);
+});
+
+test("serializeDeletedTask emits plain bullet with deleted date and preserves note, subtasks, and images", () => {
+  const serialized = serializeDeletedTask(
+    {
+      title: "不要になった買い物",
+      completed: false,
+      due: "2026-12-20",
+      repeat: "weekly",
+      note: "別店舗で代用\n\nメモ2行目",
+      subtasks: [
+        { title: "サイズ確認", completed: false },
+        { title: "価格調査", completed: true },
+      ],
+      images: [{ alt: "売り場写真", path: "../assets/20261215_d4e5f6.jpg" }],
+    },
+    "2026-12-17",
+  );
+
+  assert.equal(
+    serialized,
+    [
+      "- 不要になった買い物 `due:2026-12-20` `repeat:weekly` `deleted:2026-12-17`",
+      "  > 別店舗で代用",
+      "  >",
+      "  > メモ2行目",
+      "  - [ ] サイズ確認",
+      "  - [x] 価格調査",
+      "  - ![売り場写真](../assets/20261215_d4e5f6.jpg)",
+    ].join("\n"),
+  );
 });

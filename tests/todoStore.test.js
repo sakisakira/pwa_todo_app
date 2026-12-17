@@ -447,3 +447,55 @@ test("todoStore supports creating, editing, moving, archiving, and clearing mult
   assert.equal(store.getState().selectedDocument?.sections[0].tasks[0].note, "");
   assert.doesNotMatch(store.getState().selectedGroup?.markdown ?? "", /^  >/m);
 });
+
+test("deleteTask and deleteGroup archive deleted tasks non-destructively while skipping empty groups", async () => {
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage, { now: () => "2026-12-17T12:00:00.000Z" });
+  await store.init();
+
+  // Single task deletion enqueues a deleted_task archive item.
+  await store.addTask("0001_inbox", {
+    title: "単体削除タスク",
+    due: "2026-12-20",
+    note: "補足メモ",
+  });
+  await store.deleteTask("0001_inbox", 0, 0, "2026-12-17");
+
+  let queue = await storage.getAllArchiveQueue();
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].kind, "deleted_task");
+  assert.equal(queue[0].archiveFile, "archive/0001_inbox_2026.md");
+  assert.equal(
+    queue[0].markdownBlock,
+    "- 単体削除タスク `due:2026-12-20` `deleted:2026-12-17`\n  > 補足メモ",
+  );
+
+  // Deleting an empty group must NOT enqueue any archive item.
+  const emptyGroup = await store.createGroup("空グループ", "empty");
+  await store.deleteGroup(emptyGroup.id, "2026-12-17");
+  queue = await storage.getAllArchiveQueue();
+  assert.equal(queue.length, 1);
+
+  // Deleting a group with both completed and uncompleted tasks archives them under a deletion heading.
+  const projectGroup = await store.createGroup("終了プロジェクト", "proj");
+  await store.addTask(projectGroup.id, { title: "未完了のまま残ったタスク", due: "2026-12-25" });
+  await store.addTask(projectGroup.id, { title: "完了済みタスク" });
+  await store.toggleTask(projectGroup.id, 0, 0);
+  await store.deleteGroup(projectGroup.id, "2026-12-17");
+
+  queue = await storage.getAllArchiveQueue();
+  assert.equal(queue.length, 2);
+  const groupArchive = queue[1];
+  assert.equal(groupArchive.kind, "deleted_group");
+  assert.equal(groupArchive.archiveFile, `archive/${projectGroup.id}_2026.md`);
+  assert.equal(groupArchive.taskCount, 2);
+  assert.equal(
+    groupArchive.markdownBlock,
+    [
+      "## グループ削除 (2026-12-17)",
+      "",
+      "- [x] 完了済みタスク",
+      "- 未完了のまま残ったタスク `due:2026-12-25` `deleted:2026-12-17`",
+    ].join("\n"),
+  );
+});
