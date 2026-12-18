@@ -178,3 +178,55 @@ test("mergeGroupsManifest preserves local group order when preserveLocalOrder is
   );
   assert.equal(result.data.nextId, 5);
 });
+
+test("resolveConflictSection preserves notes, subtasks, images, and other conflict sections intact", () => {
+  const multiConflicted = `# プロジェクト
+
+- [ ] メインのタスク
+
+## ⚠️ 競合した変更 (2026-12-18 10:00)
+- [ ] 競合1のタスク \`due:2026-12-25\` \`repeat:monthly\`
+  > 1行目のメモ
+  >
+  > 2行目のメモ
+  - [ ] 子タスクA
+  - [x] 子タスクB
+  - ![添付写真](../assets/20261218_abc123.jpg)
+
+## ⚠️ 競合した変更 (2026-12-18 11:00)
+- [ ] 競合2のタスク
+`;
+
+  const doc = parseTaskDocument(multiConflicted);
+  assert.equal(doc.sections.length, 3);
+
+  // Resolve only the first conflict section; the second conflict section and all child fields must remain intact.
+  const afterFirst = resolveConflictSection(doc, 1);
+  assert.equal(afterFirst.sections.length, 2);
+  assert.equal(afterFirst.sections[0].type, "main");
+  assert.equal(afterFirst.sections[1].type, "conflict");
+  assert.deepEqual(
+    afterFirst.sections[0].tasks.map((t) => t.title),
+    ["メインのタスク", "競合1のタスク"],
+  );
+  assert.equal(afterFirst.sections[0].tasks[1].note, "1行目のメモ\n\n2行目のメモ");
+  assert.deepEqual(afterFirst.sections[0].tasks[1].subtasks, [
+    { title: "子タスクA", completed: false },
+    { title: "子タスクB", completed: true },
+  ]);
+  assert.deepEqual(afterFirst.sections[0].tasks[1].images, [
+    { alt: "添付写真", path: "../assets/20261218_abc123.jpg" },
+  ]);
+  assert.deepEqual(
+    afterFirst.sections[1].tasks.map((t) => t.title),
+    ["競合2のタスク"],
+  );
+
+  // Resolve the remaining conflict section and verify zero tasks were dropped.
+  const afterSecond = resolveConflictSection(afterFirst, 1);
+  assert.equal(afterSecond.sections.length, 1);
+  assert.deepEqual(
+    afterSecond.sections[0].tasks.map((t) => t.title),
+    ["メインのタスク", "競合1のタスク", "競合2のタスク"],
+  );
+});

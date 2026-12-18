@@ -1066,3 +1066,110 @@ test("syncEngine batches consecutive task deletions into one archive commit and 
     ].join("\n"),
   );
 });
+
+test("syncEngine loses zero tasks when a local edit arrives while a conflict merge PUT is in flight", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 2,
+        groups: [{ id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" }],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] 初期タスク\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  let injectedDuringMergePut = false;
+  const wrappedFetch = async (url, init) => {
+    const urlStr = String(url);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (!injectedDuringMergePut && method === "PUT" && urlStr.includes("/contents/tasks/0001_inbox.md")) {
+      injectedDuringMergePut = true;
+      // Add another task locally while the conflict-merge PUT is in flight.
+      await store.addTask("0001_inbox", { title: "マージ中追加入力タスク" });
+    }
+    return remote.fetchFn(url, init);
+  };
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: wrappedFetch }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Diverge remote and local to trigger conflict merge.
+  remote.setFileText("tasks/0001_inbox.md", "# インボックス\n\n- [ ] リモートタスク\n- [ ] 初期タスク\n");
+  await store.addTask("0001_inbox", { title: "最初のローカルタスク" });
+
+  const res = await engine.syncNow("manual");
+  assert.equal(res.outcome, "synced");
+  assert.equal(store.getState().dirtyCount, 0);
+
+  const finalRemote = remote.readFileText("tasks/0001_inbox.md") ?? "";
+  assert.match(finalRemote, /- \[ \] 初期タスク/);
+  assert.match(finalRemote, /- \[ \] リモートタスク/);
+  assert.match(finalRemote, /- \[ \] 最初のローカルタスク/);
+  assert.match(finalRemote, /- \[ \] マージ中追加入力タスク/);
+});
+
+test("syncEngine preserves all tasks when another device pushes concurrently while conflict resolution is being synced", async () => {
+  const remote = createMockGitHubRemote({
+    "groups.json": JSON.stringify(
+      {
+        nextId: 2,
+        groups: [{ id: "0001_inbox", name: "インボックス", file: "tasks/0001_inbox.md" }],
+      },
+      null,
+      2,
+    ),
+    "tasks/0001_inbox.md": "# インボックス\n\n- [ ] 初期タスク\n",
+  });
+
+  const storage = createMemoryStorageAdapter();
+  const store = createTodoStore(storage);
+  await store.init();
+
+  const engine = createSyncEngine({
+    storage,
+    store,
+    getSettings: () => TEST_SETTINGS,
+    createClient: (cfg) => createGitHubStorageClient(cfg, { fetchFn: remote.fetchFn }),
+    isOnline: () => true,
+  });
+
+  await engine.init();
+  await engine.syncNow("startup");
+
+  // Trigger initial conflict between remote and local.
+  remote.setFileText("tasks/0001_inbox.md", "# インボックス\n\n- [ ] リモートタスクA\n- [ ] 初期タスク\n");
+  await store.addTask("0001_inbox", { title: "ローカルタスク1" });
+  const firstConflict = await engine.syncNow("manual");
+  assert.equal(firstConflict.detectedConflict, true);
+
+  // User clicks "解決済み" locally while another device independently pushes a new task to remote.
+  await store.resolveConflictSection("0001_inbox", 1);
+  remote.setFileText(
+    "tasks/0001_inbox.md",
+    "# インボックス\n\n- [ ] 別端末の同時追加タスクB\n- [ ] リモートタスクA\n- [ ] 初期タスク\n",
+  );
+
+  const resolveSync = await engine.syncNow("manual");
+  assert.equal(resolveSync.outcome, "synced");
+  assert.equal(store.getState().dirtyCount, 0);
+
+  const finalRemote = remote.readFileText("tasks/0001_inbox.md") ?? "";
+  assert.match(finalRemote, /- \[ \] 初期タスク/);
+  assert.match(finalRemote, /- \[ \] リモートタスクA/);
+  assert.match(finalRemote, /- \[ \] 別端末の同時追加タスクB/);
+  assert.match(finalRemote, /- \[ \] ローカルタスク1/);
+});
